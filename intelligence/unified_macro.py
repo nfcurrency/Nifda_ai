@@ -1,7 +1,7 @@
 # intelligence/unified_macro.py
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List
 
 from intelligence.macro_context import MacroContext
@@ -15,8 +15,8 @@ from intelligence.market_bias_engine import MarketBiasEngine
 
 def _extract_metric(context: MacroContext, indicator_id: str, name: str) -> MetricResult:
     """Converts the latest release of an indicator from MacroContext into a MetricResult."""
-    release = context.latest_release(indicator_id)
-    if release is None:
+    releases = context.releases_by_indicator(indicator_id)
+    if not releases:
         return MetricResult(
             metric=name,
             current_value=0.0,
@@ -28,6 +28,9 @@ def _extract_metric(context: MacroContext, indicator_id: str, name: str) -> Metr
             momentum="STABLE",
         )
 
+    # Resolve the latest release for this indicator by timestamp
+    release = max(releases, key=lambda r: r.timestamp)
+    
     current = release.actual if release.actual is not None else 0.0
     previous = release.previous if release.previous is not None else current
     change = current - previous
@@ -104,7 +107,7 @@ class UnifiedMacroIntelligence:
         narrative = narrative_engine.generate(assessment)
 
         return cls(
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
             snapshot=snapshot,
             assessment=assessment,
             narrative=narrative,
