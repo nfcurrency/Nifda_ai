@@ -5,12 +5,11 @@ from datetime import datetime
 from typing import List
 
 from intelligence.macro_context import MacroContext
-from intelligence.macro_state import MacroSnapshot
+from intelligence.macro_aggregator import MacroAggregator, MacroSnapshot
 from intelligence.macro_assessment import MacroAssessment, MacroAssessmentEngine
 from intelligence.macro_narrative import MacroNarrative, MacroNarrativeEngine
 from intelligence.market_bias import MarketBias
 from intelligence.market_bias_engine import MarketBiasEngine
-from intelligence.macro_aggregator import MacroAggregator
 
 
 @dataclass(frozen=True)
