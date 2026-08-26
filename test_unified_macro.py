@@ -28,10 +28,9 @@ def test_unified_macro_populated():
     # Add synthetic release event: Strong Nonfarm Payrolls
     event = MarketEvent(
         indicator_id="PAYEMS",
-        actual=250.0,
-        forecast=180.0,
-        previous=175.0,
-        release_date=datetime.utcnow()
+        actual=180.0,
+        forecast=150.0,
+        previous=150.0,
     )
     result = analyzer.analyze(event)
     context.add_release(result)
@@ -49,6 +48,8 @@ def test_unified_macro_populated():
 
 
 if __name__ == "__main__":
+    print("===== NIFDA UNIFIED MACRO INTELLIGENCE TEST =====")
+    print()
     test_unified_macro_empty()
     test_unified_macro_populated()
     print("\nAll UnifiedMacroIntelligence tests passed successfully!")
