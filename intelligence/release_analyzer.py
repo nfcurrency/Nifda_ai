@@ -4,6 +4,7 @@ from intelligence.surprise import calculate_surprise
 from intelligence.impact import IMPACTS
 from intelligence.indicators import INDICATORS
 
+
 class ReleaseAnalyzer:
     """
     Converts a MarketEvent into a macroeconomic interpretation.
@@ -26,17 +27,20 @@ class ReleaseAnalyzer:
             indicator_id,
         )
 
+        metadata = INDICATORS[indicator_id]
+
         result = ReleaseResult(
-    event_name=event.event_name,
-    indicator_id=indicator_id,
-    timestamp=event.timestamp,
-    actual=event.actual,
-    forecast=event.forecast,
-    previous=event.previous,
-    surprise=surprise_result.numerical_surprise,
-    economic_direction=surprise_result.direction,
-    importance=INDICATORS[indicator_id].importance,
-)
+            event_name=event.event_name,
+            indicator_id=indicator_id,
+            timestamp=event.timestamp,
+            actual=event.actual,
+            forecast=event.forecast,
+            previous=event.previous,
+            surprise=surprise_result.numerical_surprise,
+            economic_direction=surprise_result.direction,
+            importance=metadata.importance,
+            currency=metadata.currency,
+        )
 
         if surprise_result.direction is None:
             return result

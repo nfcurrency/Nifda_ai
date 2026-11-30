@@ -50,3 +50,22 @@ class MacroContext:
             for release in self.releases
             if release.indicator_id == indicator_id
         ]
+
+    def releases_by_currency(
+        self,
+        currency: str,
+    ) -> list[ReleaseResult]:
+        """Return all releases belonging to a currency (e.g., USD, EUR, GBP, JPY)."""
+        target = currency.upper()
+        return [
+            release
+            for release in self.releases
+            if release.currency.upper() == target
+        ]
+
+    def context_for_currency(
+        self,
+        currency: str,
+    ) -> "MacroContext":
+        """Return a scoped MacroContext containing only releases for the given currency."""
+        return MacroContext(releases=self.releases_by_currency(currency))

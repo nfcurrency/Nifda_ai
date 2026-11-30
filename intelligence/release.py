@@ -26,5 +26,6 @@ class ReleaseResult:
     fed_policy_bias: Optional[str] = None
 
     importance: str = "MEDIUM"
+    currency: str = "USD"
 
     interpretation: Optional[str] = None

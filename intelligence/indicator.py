@@ -13,3 +13,4 @@ class IndicatorMetadata:
     unit: str
     directionality: str
     importance: str
+    currency: str = "USD"

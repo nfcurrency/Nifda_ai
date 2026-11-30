@@ -2,6 +2,7 @@ from intelligence.indicator import IndicatorMetadata
 
 
 INDICATORS = {
+    # --- USD (United States) ---
     "UNRATE": IndicatorMetadata(
         series_id="UNRATE",
         name="US Unemployment Rate",
@@ -9,8 +10,8 @@ INDICATORS = {
         unit="%",
         directionality="INVERSE",
         importance="HIGH",
+        currency="USD",
     ),
-
     "CPIAUCSL": IndicatorMetadata(
         series_id="CPIAUCSL",
         name="US Consumer Price Index",
@@ -18,8 +19,8 @@ INDICATORS = {
         unit="Index",
         directionality="DIRECT",
         importance="HIGH",
+        currency="USD",
     ),
-
     "PAYEMS": IndicatorMetadata(
         series_id="PAYEMS",
         name="US Nonfarm Payrolls",
@@ -27,8 +28,8 @@ INDICATORS = {
         unit="Thousands of jobs",
         directionality="DIRECT",
         importance="HIGH",
+        currency="USD",
     ),
-
     "GDPC1": IndicatorMetadata(
         series_id="GDPC1",
         name="US Real GDP",
@@ -36,8 +37,8 @@ INDICATORS = {
         unit="Billions of dollars",
         directionality="DIRECT",
         importance="HIGH",
+        currency="USD",
     ),
-
     "RSAFS": IndicatorMetadata(
         series_id="RSAFS",
         name="US Retail Sales",
@@ -45,8 +46,8 @@ INDICATORS = {
         unit="Millions of dollars",
         directionality="DIRECT",
         importance="MEDIUM",
+        currency="USD",
     ),
-
     "INDPRO": IndicatorMetadata(
         series_id="INDPRO",
         name="US Industrial Production",
@@ -54,8 +55,8 @@ INDICATORS = {
         unit="Index",
         directionality="DIRECT",
         importance="MEDIUM",
+        currency="USD",
     ),
-
     "FEDFUNDS": IndicatorMetadata(
         series_id="FEDFUNDS",
         name="US Federal Funds Rate",
@@ -63,5 +64,120 @@ INDICATORS = {
         unit="%",
         directionality="DIRECT",
         importance="HIGH",
+        currency="USD",
+    ),
+
+    # --- EUR (Eurozone) ---
+    "EUR_CPI": IndicatorMetadata(
+        series_id="EUR_CPI",
+        name="Eurozone CPI YoY",
+        category="Inflation",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="EUR",
+    ),
+    "EUR_GDP": IndicatorMetadata(
+        series_id="EUR_GDP",
+        name="Eurozone GDP QoQ",
+        category="Growth",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="EUR",
+    ),
+    "EUR_UNRATE": IndicatorMetadata(
+        series_id="EUR_UNRATE",
+        name="Eurozone Unemployment Rate",
+        category="Employment",
+        unit="%",
+        directionality="INVERSE",
+        importance="MEDIUM",
+        currency="EUR",
+    ),
+    "ECB_RATE": IndicatorMetadata(
+        series_id="ECB_RATE",
+        name="ECB Main Refinancing Rate",
+        category="Monetary Policy",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="EUR",
+    ),
+
+    # --- GBP (United Kingdom) ---
+    "GBP_CPI": IndicatorMetadata(
+        series_id="GBP_CPI",
+        name="UK CPI YoY",
+        category="Inflation",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="GBP",
+    ),
+    "GBP_GDP": IndicatorMetadata(
+        series_id="GBP_GDP",
+        name="UK GDP QoQ",
+        category="Growth",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="GBP",
+    ),
+    "GBP_UNRATE": IndicatorMetadata(
+        series_id="GBP_UNRATE",
+        name="UK Unemployment Rate",
+        category="Employment",
+        unit="%",
+        directionality="INVERSE",
+        importance="MEDIUM",
+        currency="GBP",
+    ),
+    "BOE_RATE": IndicatorMetadata(
+        series_id="BOE_RATE",
+        name="BoE Official Bank Rate",
+        category="Monetary Policy",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="GBP",
+    ),
+
+    # --- JPY (Japan) ---
+    "JPY_CPI": IndicatorMetadata(
+        series_id="JPY_CPI",
+        name="Japan National Core CPI YoY",
+        category="Inflation",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="JPY",
+    ),
+    "JPY_GDP": IndicatorMetadata(
+        series_id="JPY_GDP",
+        name="Japan GDP QoQ",
+        category="Growth",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="JPY",
+    ),
+    "JPY_UNRATE": IndicatorMetadata(
+        series_id="JPY_UNRATE",
+        name="Japan Unemployment Rate",
+        category="Employment",
+        unit="%",
+        directionality="INVERSE",
+        importance="MEDIUM",
+        currency="JPY",
+    ),
+    "BOJ_RATE": IndicatorMetadata(
+        series_id="BOJ_RATE",
+        name="BoJ Policy Balance Rate",
+        category="Monetary Policy",
+        unit="%",
+        directionality="DIRECT",
+        importance="HIGH",
+        currency="JPY",
     ),
 }
