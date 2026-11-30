@@ -6,9 +6,14 @@ import json
 from typing import Any
 from urllib.parse import urlparse
 
-from daemon import detect_active_session, run_poll_cycle
+from daemon import run_poll_cycle
 from ingestion.live_feeds import UpcomingEvent, UpcomingEventsStore
-from intelligence.market_levels import InstrumentPlaybook, MarketLevelsStore, format_price
+from intelligence.market_levels import (
+    InstrumentPlaybook,
+    MarketLevelsStore,
+    detect_active_eat_killzone,
+    format_price,
+)
 from intelligence.persistence import SnapshotStore
 
 
@@ -63,20 +68,31 @@ def _setup_badge_class(status: str) -> str:
 def _render_liquidity_stack(pb: InstrumentPlaybook) -> str:
     pdh_s = format_price(pb.symbol, pb.pdh)
     pdl_s = format_price(pb.symbol, pb.pdl)
+    pwh_s = format_price(pb.symbol, pb.pwh)
+    pwl_s = format_price(pb.symbol, pb.pwl)
     pmh_s = format_price(pb.symbol, pb.pmh)
     pml_s = format_price(pb.symbol, pb.pml)
 
     lines = [
         f"<div><span class='lvl-tag'>DAILY</span> PDH {pdh_s} / PDL {pdl_s}</div>",
+        f"<div><span class='lvl-tag'>WEEK</span> PWH {pwh_s} / PWL {pwl_s}</div>",
         f"<div><span class='lvl-tag'>MONTH</span> PMH {pmh_s} / PML {pml_s}</div>",
     ]
     if pb.asian_high is not None and pb.asian_low is not None:
         lines.append(
             f"<div><span class='lvl-tag'>ASIA</span> {format_price(pb.symbol, pb.asian_high)} / {format_price(pb.symbol, pb.asian_low)}</div>"
         )
+    if pb.frankfurt_high is not None and pb.frankfurt_low is not None:
+        lines.append(
+            f"<div><span class='lvl-tag'>FF</span> {format_price(pb.symbol, pb.frankfurt_high)} / {format_price(pb.symbol, pb.frankfurt_low)}</div>"
+        )
     if pb.london_high is not None and pb.london_low is not None:
         lines.append(
             f"<div><span class='lvl-tag'>LDN</span> {format_price(pb.symbol, pb.london_high)} / {format_price(pb.symbol, pb.london_low)}</div>"
+        )
+    if pb.ny_high is not None and pb.ny_low is not None:
+        lines.append(
+            f"<div><span class='lvl-tag'>NY</span> {format_price(pb.symbol, pb.ny_high)} / {format_price(pb.symbol, pb.ny_low)}</div>"
         )
     if pb.eqh is not None or pb.eql is not None:
         eqh_txt = format_price(pb.symbol, pb.eqh) if pb.eqh is not None else "-"
@@ -95,20 +111,21 @@ def render_dashboard_html(
     """
     Render the color-coded dark slate desk terminal in Kenyan Time (EAT / UTC+3)
     with upcoming news countdowns, ADR exhaustion gauges, multi-timeframe
-    liquidity levels, and >1H POI + M15 entry playbooks.
+    liquidity levels (using exact EAT session windows), and >1H POI playbooks.
     """
     raw_ts = snapshot_payload.get("timestamp", datetime.now(timezone.utc).isoformat())
     try:
         parsed_ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
         if parsed_ts.tzinfo is None:
             parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
-        session_name = detect_active_session(parsed_ts)
+        in_killzone, killzone_text = detect_active_eat_killzone(parsed_ts)
         eat_ts = parsed_ts.astimezone(EAT)
         formatted_ts = eat_ts.strftime("%Y-%m-%d %H:%M:%S EAT")
     except ValueError:
-        session_name = "ACTIVE"
+        in_killzone, killzone_text = False, "OFF-WINDOW"
         formatted_ts = html.escape(str(raw_ts))
 
+    session_pill_cls = "pill pill-active-kz" if in_killzone else "pill pill-session"
     strongest = html.escape(str(snapshot_payload.get("strongest_currency", "N/A")))
     weakest = html.escape(str(snapshot_payload.get("weakest_currency", "N/A")))
 
@@ -326,6 +343,12 @@ def render_dashboard_html(
             color: var(--blue);
             font-weight: 700;
         }}
+        .pill-active-kz {{
+            border-color: var(--bull-border);
+            background: var(--bull-bg);
+            color: var(--bull);
+            font-weight: 700;
+        }}
         .news-bar {{
             display: flex;
             flex-wrap: wrap;
@@ -510,7 +533,7 @@ def render_dashboard_html(
                 <div class="subtitle">MACRO BIAS, LIQUIDITY SWEEPS, ADR EXHAUSTION &amp; &gt;1H POI PLAYBOOKS</div>
             </div>
             <div class="status-bar">
-                <span class="pill pill-session">SESSION: {html.escape(session_name)}</span>
+                <span class="{session_pill_cls}">{html.escape(killzone_text)}</span>
                 <span class="pill">
                     STRONGEST: <strong class="text-bull">{strongest}</strong> &nbsp;|&nbsp;
                     WEAKEST: <strong class="text-bear">{weakest}</strong>
@@ -535,7 +558,7 @@ def render_dashboard_html(
                         <th>SPOT &amp; ADR</th>
                         <th>BIAS</th>
                         <th>CONVICTION</th>
-                        <th>LIQUIDITY POOLS (D / M / SESS / EQ)</th>
+                        <th>LIQUIDITY POOLS (D / W / M / SESS / EQ)</th>
                         <th>WAIT &amp; ENTRY PLAYBOOK (&gt;1H POI + M15)</th>
                     </tr>
                 </thead>

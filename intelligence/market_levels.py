@@ -5,10 +5,18 @@ from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 
-from intelligence.synthesis import NIFDASynthesisSnapshot, SynthesizedInstrumentBias
+from intelligence.synthesis import NIFDASynthesisSnapshot
 
 
 EAT = timezone(timedelta(hours=3), name="EAT")
+
+# Exact Kenyan Time (EAT) session windows in minutes from midnight (00:00 EAT)
+SESSION_WINDOWS_EAT: dict[str, tuple[int, int, str]] = {
+    "ASIA": (2 * 60, 8 * 60 + 30, "02:00-08:30 EAT"),
+    "FRANKFURT": (9 * 60 + 50, 10 * 60 + 50, "09:50-10:50 EAT"),
+    "LONDON": (11 * 60, 12 * 60 + 30, "11:00-12:30 EAT"),
+    "NEW_YORK": (17 * 60, 18 * 60, "17:00-18:00 EAT"),
+}
 
 YAHOO_TICKER_MAP: dict[str, str] = {
     "EURUSD": "EURUSD=X",
@@ -34,33 +42,45 @@ EQ_TOLERANCE_MAP: dict[str, float] = {
 
 FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
     "EURUSD": {
-        "current": 1.05420,
-        "pdh": 1.05850,
-        "pdl": 1.04950,
-        "pmh": 1.06400,
-        "pml": 1.04450,
-        "asian_high": 1.05580,
-        "asian_low": 1.05280,
-        "london_high": 1.05640,
-        "london_low": 1.05210,
-        "eqh": 1.05840,
-        "eql": 1.04960,
-        "adr_5d": 0.00820,
-        "today_high": 1.05640,
-        "today_low": 1.05210,
+        "current": 1.08886,
+        "pdh": 1.09866,
+        "pdl": 1.09353,
+        "pwh": 1.10020,
+        "pwl": 1.08820,
+        "pmh": 1.12853,
+        "pml": 1.11095,
+        "asian_high": 1.09401,
+        "asian_low": 1.09075,
+        "frankfurt_high": 1.09240,
+        "frankfurt_low": 1.09050,
+        "london_high": 1.09252,
+        "london_low": 1.08980,
+        "ny_high": 1.08960,
+        "ny_low": 1.08690,
+        "eqh": 1.09401,
+        "eql": 1.08690,
+        "adr_5d": 0.00780,
+        "today_high": 1.09401,
+        "today_low": 1.08690,
     },
     "GBPUSD": {
         "current": 1.26850,
         "pdh": 1.27300,
         "pdl": 1.26300,
+        "pwh": 1.27650,
+        "pwl": 1.26100,
         "pmh": 1.28100,
         "pml": 1.25600,
         "asian_high": 1.27020,
         "asian_low": 1.26680,
+        "frankfurt_high": 1.27060,
+        "frankfurt_low": 1.26720,
         "london_high": 1.27100,
         "london_low": 1.26600,
+        "ny_high": 1.26980,
+        "ny_low": 1.26650,
         "eqh": 1.27280,
-        "eql": None,
+        "eql": 1.26300,
         "adr_5d": 0.00950,
         "today_high": 1.27100,
         "today_low": 1.26600,
@@ -69,13 +89,19 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "current": 150.250,
         "pdh": 150.850,
         "pdl": 149.400,
+        "pwh": 151.200,
+        "pwl": 149.100,
         "pmh": 151.900,
         "pml": 148.200,
         "asian_high": 150.450,
         "asian_low": 149.950,
+        "frankfurt_high": 150.500,
+        "frankfurt_low": 150.050,
         "london_high": 150.550,
         "london_low": 149.850,
-        "eqh": None,
+        "ny_high": 150.480,
+        "ny_low": 149.900,
+        "eqh": 150.850,
         "eql": 149.420,
         "adr_5d": 1.350,
         "today_high": 150.550,
@@ -85,14 +111,20 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "current": 158.390,
         "pdh": 159.100,
         "pdl": 157.600,
+        "pwh": 159.550,
+        "pwl": 157.200,
         "pmh": 160.200,
         "pml": 156.500,
         "asian_high": 158.650,
         "asian_low": 158.100,
+        "frankfurt_high": 158.700,
+        "frankfurt_low": 158.150,
         "london_high": 158.750,
         "london_low": 158.000,
+        "ny_high": 158.600,
+        "ny_low": 158.050,
         "eqh": 159.080,
-        "eql": None,
+        "eql": 157.600,
         "adr_5d": 1.420,
         "today_high": 158.750,
         "today_low": 158.000,
@@ -101,13 +133,19 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "current": 190.580,
         "pdh": 191.400,
         "pdl": 189.750,
+        "pwh": 191.900,
+        "pwl": 189.300,
         "pmh": 192.600,
         "pml": 188.400,
         "asian_high": 190.900,
         "asian_low": 190.250,
+        "frankfurt_high": 190.980,
+        "frankfurt_low": 190.300,
         "london_high": 191.050,
         "london_low": 190.150,
-        "eqh": None,
+        "ny_high": 190.850,
+        "ny_low": 190.200,
+        "eqh": 191.400,
         "eql": 189.780,
         "adr_5d": 1.650,
         "today_high": 191.050,
@@ -117,14 +155,20 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "current": 0.83100,
         "pdh": 0.83420,
         "pdl": 0.82850,
+        "pwh": 0.83600,
+        "pwl": 0.82700,
         "pmh": 0.83900,
         "pml": 0.82500,
         "asian_high": 0.83220,
         "asian_low": 0.83000,
+        "frankfurt_high": 0.83240,
+        "frankfurt_low": 0.83010,
         "london_high": 0.83260,
         "london_low": 0.82980,
+        "ny_high": 0.83200,
+        "ny_low": 0.83020,
         "eqh": 0.83400,
-        "eql": None,
+        "eql": 0.82850,
         "adr_5d": 0.00520,
         "today_high": 0.83260,
         "today_low": 0.82980,
@@ -133,12 +177,18 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "current": 2648.50,
         "pdh": 2665.00,
         "pdl": 2632.00,
+        "pwh": 2678.00,
+        "pwl": 2618.00,
         "pmh": 2692.00,
         "pml": 2595.00,
         "asian_high": 2654.00,
         "asian_low": 2641.00,
+        "frankfurt_high": 2656.00,
+        "frankfurt_low": 2643.00,
         "london_high": 2657.50,
         "london_low": 2639.00,
+        "ny_high": 2655.00,
+        "ny_low": 2640.00,
         "eqh": 2664.20,
         "eql": 2632.80,
         "adr_5d": 32.50,
@@ -149,14 +199,20 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "current": 20940.00,
         "pdh": 21080.00,
         "pdl": 20790.00,
+        "pwh": 21160.00,
+        "pwl": 20690.00,
         "pmh": 21290.00,
         "pml": 20450.00,
         "asian_high": 20980.00,
         "asian_low": 20890.00,
+        "frankfurt_high": 20995.00,
+        "frankfurt_low": 20900.00,
         "london_high": 21010.00,
         "london_low": 20870.00,
+        "ny_high": 21000.00,
+        "ny_low": 20885.00,
         "eqh": 21075.00,
-        "eql": None,
+        "eql": 20790.00,
         "adr_5d": 285.00,
         "today_high": 21010.00,
         "today_low": 20870.00,
@@ -173,14 +229,92 @@ def format_price(symbol: str, value: float) -> str:
     return f"{value:.5f}"
 
 
+def detect_active_eat_killzone(utc_time: datetime) -> tuple[bool, str]:
+    """
+    Check whether `utc_time` falls inside one of your exact Kenyan Time (EAT)
+    trading sessions:
+      - ASIA:      02:00 - 08:30 EAT
+      - FRANKFURT: 09:50 - 10:50 EAT
+      - LONDON:    11:00 - 12:30 EAT
+      - NEW YORK:  17:00 - 18:00 EAT
+    """
+    ts = utc_time if utc_time.tzinfo else utc_time.replace(tzinfo=timezone.utc)
+    eat_dt = ts.astimezone(EAT)
+    mins = eat_dt.hour * 60 + eat_dt.minute
+
+    ordered_keys = ["ASIA", "FRANKFURT", "LONDON", "NEW_YORK"]
+    for key in ordered_keys:
+        start_m, end_m, label = SESSION_WINDOWS_EAT[key]
+        if start_m <= mins < end_m:
+            return True, f"ACTIVE: {key} ({label})"
+
+    for key in ordered_keys:
+        start_m, _, label = SESSION_WINDOWS_EAT[key]
+        if mins < start_m:
+            return False, f"OFF-WINDOW (NEXT: {key} {label})"
+
+    return False, "OFF-WINDOW (NEXT: ASIA 02:00-08:30 EAT)"
+
+
+def extract_eat_session_extremes(
+    bars: list[tuple[datetime, float, float, float]],
+    target_eat_date: Any,
+) -> dict[str, float | None]:
+    """
+    Compute exact session Highs and Lows on `target_eat_date` using your exact
+    Kenyan Time (EAT) windows:
+      - ASIA:      02:00 - 08:30 EAT (120 <= mins < 510)
+      - FRANKFURT: 09:50 - 10:50 EAT (590 <= mins < 650)
+      - LONDON:    11:00 - 12:30 EAT (660 <= mins < 750)
+      - NEW_YORK:  17:00 - 18:00 EAT (1020 <= mins < 1080)
+    """
+    day_bars = [
+        (dt.astimezone(EAT), hi, lo, cl)
+        for dt, hi, lo, cl in bars
+        if dt.astimezone(EAT).date() == target_eat_date
+    ]
+
+    result: dict[str, float | None] = {
+        "asian_high": None,
+        "asian_low": None,
+        "frankfurt_high": None,
+        "frankfurt_low": None,
+        "london_high": None,
+        "london_low": None,
+        "ny_high": None,
+        "ny_low": None,
+    }
+
+    field_map = {
+        "ASIA": ("asian_high", "asian_low"),
+        "FRANKFURT": ("frankfurt_high", "frankfurt_low"),
+        "LONDON": ("london_high", "london_low"),
+        "NEW_YORK": ("ny_high", "ny_low"),
+    }
+
+    for key, (hi_field, lo_field) in field_map.items():
+        start_m, end_m, _ = SESSION_WINDOWS_EAT[key]
+        sess_bars = [
+            b
+            for b in day_bars
+            if start_m <= (b[0].hour * 60 + b[0].minute) < end_m
+        ]
+        if sess_bars:
+            result[hi_field] = max(b[1] for b in sess_bars)
+            result[lo_field] = min(b[2] for b in sess_bars)
+
+    return result
+
+
 def detect_equal_levels(
     highs: list[float],
     lows: list[float],
     tolerance: float,
+    current_price: float | None = None,
 ) -> tuple[float | None, float | None]:
     """
-    Scan swing highs and swing lows for Equal Highs (EQH) and Equal Lows (EQL)
-    resting within `tolerance` of each other.
+    Scan swing highs and swing lows for UNSWEPT Equal Highs (EQH > current_price)
+    and UNSWEPT Equal Lows (EQL < current_price) resting within `tolerance`.
     """
     pivot_highs: list[tuple[int, float]] = []
     pivot_lows: list[tuple[int, float]] = []
@@ -196,9 +330,15 @@ def detect_equal_levels(
         pos_b, val_b = pivot_highs[idx_b]
         for idx_a in range(idx_b - 1, -1, -1):
             pos_a, val_a = pivot_highs[idx_a]
-            if pos_b - pos_a >= 3 and abs(val_b - val_a) <= tolerance:
-                eqh = max(val_a, val_b)
-                break
+            if pos_b - pos_a < 2 or abs(val_b - val_a) > tolerance:
+                continue
+            pool_hi = max(val_a, val_b)
+            if any(h > pool_hi for h in highs[pos_b + 1 :]):
+                continue
+            if current_price is not None and pool_hi <= current_price:
+                continue
+            eqh = pool_hi
+            break
         if eqh is not None:
             break
 
@@ -207,9 +347,15 @@ def detect_equal_levels(
         pos_b, val_b = pivot_lows[idx_b]
         for idx_a in range(idx_b - 1, -1, -1):
             pos_a, val_a = pivot_lows[idx_a]
-            if pos_b - pos_a >= 3 and abs(val_b - val_a) <= tolerance:
-                eql = min(val_a, val_b)
-                break
+            if pos_b - pos_a < 2 or abs(val_b - val_a) > tolerance:
+                continue
+            pool_lo = min(val_a, val_b)
+            if any(lo < pool_lo for lo in lows[pos_b + 1 :]):
+                continue
+            if current_price is not None and pool_lo >= current_price:
+                continue
+            eql = pool_lo
+            break
         if eql is not None:
             break
 
@@ -220,27 +366,33 @@ def detect_equal_levels(
 class InstrumentPlaybook:
     """
     Live spot price, ADR exhaustion metric, multi-timeframe liquidity pools
-    (PMH/PML, PDH/PDL, Asian/London Session H/L, EQH/EQL), live sweep status,
-    and >1H POI + M15 entry playbook.
+    (PDH/PDL, PWH/PWL, PMH/PML, exact EAT Asia/Frankfurt/London/NY sessions,
+    unswept EQH/EQL), live sweep status, and >1H POI + M15 entry playbook.
     """
 
     symbol: str
     current_price: float
     pdh: float
     pdl: float
+    pwh: float
+    pwl: float
     pmh: float
     pml: float
     asian_high: float | None
     asian_low: float | None
+    frankfurt_high: float | None
+    frankfurt_low: float | None
     london_high: float | None
     london_low: float | None
+    ny_high: float | None
+    ny_low: float | None
     eqh: float | None
     eql: float | None
     adr_5d: float
     today_range: float
     adr_used_pct: float
     sweep_status: str
-    setup_status: str           # READY / WAIT | SWEPT & ACTIVE | PLAYED OUT | CONFLICTED | NO EDGE
+    setup_status: str
     price_formatted: str
     watch_levels: str
     price_zone: str
@@ -252,17 +404,25 @@ class InstrumentPlaybook:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "InstrumentPlaybook":
+        pdh = float(data.get("pdh", 0.0))
+        pdl = float(data.get("pdl", 0.0))
         return cls(
             symbol=str(data.get("symbol", "")),
             current_price=float(data.get("current_price", 0.0)),
-            pdh=float(data.get("pdh", 0.0)),
-            pdl=float(data.get("pdl", 0.0)),
+            pdh=pdh,
+            pdl=pdl,
+            pwh=float(data.get("pwh", pdh)),
+            pwl=float(data.get("pwl", pdl)),
             pmh=float(data.get("pmh", data.get("range_high", 0.0))),
             pml=float(data.get("pml", data.get("range_low", 0.0))),
             asian_high=float(data["asian_high"]) if data.get("asian_high") is not None else None,
             asian_low=float(data["asian_low"]) if data.get("asian_low") is not None else None,
+            frankfurt_high=float(data["frankfurt_high"]) if data.get("frankfurt_high") is not None else None,
+            frankfurt_low=float(data["frankfurt_low"]) if data.get("frankfurt_low") is not None else None,
             london_high=float(data["london_high"]) if data.get("london_high") is not None else None,
             london_low=float(data["london_low"]) if data.get("london_low") is not None else None,
+            ny_high=float(data["ny_high"]) if data.get("ny_high") is not None else None,
+            ny_low=float(data["ny_low"]) if data.get("ny_low") is not None else None,
             eqh=float(data["eqh"]) if data.get("eqh") is not None else None,
             eql=float(data["eql"]) if data.get("eql") is not None else None,
             adr_5d=float(data.get("adr_5d", 0.0)),
@@ -280,9 +440,10 @@ class InstrumentPlaybook:
 
 class MarketLevelsEngine:
     """
-    Fetches daily, monthly, and hourly OHLC data to compute ADR exhaustion,
-    liquidity pools (PMH/PML, PDH/PDL, Asian/London sessions, EQH/EQL),
-    live sweeps, and >1H POI + M15 entry playbooks.
+    Fetches daily, 1-hour, and 5-minute OHLC data to compute ADR exhaustion,
+    liquidity pools (PDH/PDL, PWH/PWL, PMH/PML, exact EAT Asia 02:00-08:30,
+    Frankfurt 09:50-10:50, London 11:00-12:30, NY 17:00-18:00, unswept EQH/EQL),
+    live sweeps, and >1H POI playbooks.
     """
 
     def __init__(self, timeout_seconds: float = 5.0, enable_live_quotes: bool = True):
@@ -296,6 +457,21 @@ class MarketLevelsEngine:
             payload = json.loads(resp.read().decode("utf-8"))
         return payload["chart"]["result"][0]
 
+    @staticmethod
+    def _parse_chart_bars(chart_result: dict[str, Any]) -> list[tuple[datetime, float, float, float]]:
+        ts_list = chart_result.get("timestamp", [])
+        quote = chart_result["indicators"]["quote"][0]
+        highs = quote.get("high", [])
+        lows = quote.get("low", [])
+        closes = quote.get("close", [])
+        bars: list[tuple[datetime, float, float, float]] = []
+        for ts_int, hi, lo, cl in zip(ts_list, highs, lows, closes):
+            if hi is None or lo is None or cl is None:
+                continue
+            dt = datetime.fromtimestamp(int(ts_int), tz=timezone.utc)
+            bars.append((dt, float(hi), float(lo), float(cl)))
+        return bars
+
     def fetch_market_structure(
         self,
         symbol: str,
@@ -305,12 +481,25 @@ class MarketLevelsEngine:
         now = reference_time or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
+        now_eat = now.astimezone(EAT)
 
         ticker = YAHOO_TICKER_MAP.get(sym)
         if self.enable_live_quotes and ticker:
             try:
                 daily_res = self._fetch_yahoo_chart(ticker, interval="1d", range_str="3mo")
                 hourly_res = self._fetch_yahoo_chart(ticker, interval="1h", range_str="5d")
+                try:
+                    m5_res = self._fetch_yahoo_chart(ticker, interval="5m", range_str="5d")
+                    intraday_bars = self._parse_chart_bars(m5_res)
+                    intraday_meta = m5_res.get("meta", {})
+                except Exception:
+                    intraday_bars = []
+                    intraday_meta = {}
+
+                hourly_bars = self._parse_chart_bars(hourly_res)
+                if not intraday_bars:
+                    intraday_bars = hourly_bars
+                    intraday_meta = hourly_res.get("meta", {})
 
                 d_ts = daily_res.get("timestamp", [])
                 d_quote = daily_res["indicators"]["quote"][0]
@@ -325,13 +514,28 @@ class MarketLevelsEngine:
                     if dt.date() < now.date():
                         completed_days.append((dt, float(hi), float(lo)))
 
-                if len(completed_days) >= 5:
+                if len(completed_days) >= 5 and intraday_bars:
                     pdh = completed_days[-1][1]
                     pdl = completed_days[-1][2]
                     last_5 = completed_days[-5:]
                     adr_5d = sum(hi - lo for _, hi, lo in last_5) / len(last_5)
 
-                    # Previous Month High / Low
+                    # Previous Calendar Week High / Low
+                    prev_week_dt = now - timedelta(days=7)
+                    prev_iso_year, prev_iso_week, _ = prev_week_dt.isocalendar()
+                    prev_week_bars = [
+                        (hi, lo)
+                        for dt, hi, lo in completed_days
+                        if dt.isocalendar()[:2] == (prev_iso_year, prev_iso_week)
+                    ]
+                    if prev_week_bars:
+                        pwh = max(hi for hi, _ in prev_week_bars)
+                        pwl = min(lo for _, lo in prev_week_bars)
+                    else:
+                        pwh = max(hi for _, hi, _ in completed_days[-5:])
+                        pwl = min(lo for _, _, lo in completed_days[-5:])
+
+                    # Previous Calendar Month High / Low
                     prev_year = now.year - 1 if now.month == 1 else now.year
                     prev_month = 12 if now.month == 1 else now.month - 1
                     prev_month_bars = [
@@ -346,61 +550,54 @@ class MarketLevelsEngine:
                         pmh = max(hi for _, hi, _ in completed_days[-22:])
                         pml = min(lo for _, _, lo in completed_days[-22:])
 
-                    h_ts = hourly_res.get("timestamp", [])
-                    h_meta = hourly_res.get("meta", {})
-                    h_quote = hourly_res["indicators"]["quote"][0]
-                    h_highs_raw = h_quote.get("high", [])
-                    h_lows_raw = h_quote.get("low", [])
-                    h_closes_raw = h_quote.get("close", [])
+                    current = float(intraday_meta.get("regularMarketPrice") or intraday_bars[-1][3])
 
-                    hourly_bars: list[tuple[datetime, float, float, float]] = []
-                    for ts_int, hi, lo, cl in zip(h_ts, h_highs_raw, h_lows_raw, h_closes_raw):
-                        if hi is None or lo is None or cl is None:
-                            continue
-                        dt = datetime.fromtimestamp(int(ts_int), tz=timezone.utc)
-                        hourly_bars.append((dt, float(hi), float(lo), float(cl)))
+                    # Filter today's bars by Kenyan Time (EAT) date so 02:00-03:00 EAT is included
+                    eat_today_bars = [
+                        b for b in intraday_bars if b[0].astimezone(EAT).date() == now_eat.date()
+                    ]
+                    if not eat_today_bars:
+                        eat_today_bars = intraday_bars[-24:]
 
-                    if hourly_bars:
-                        current = float(h_meta.get("regularMarketPrice") or hourly_bars[-1][3])
-                        today_bars = [b for b in hourly_bars if b[0].date() == now.date()]
-                        if not today_bars:
-                            today_bars = hourly_bars[-8:]
+                    today_high = max(max(b[1] for b in eat_today_bars), current)
+                    today_low = min(min(b[2] for b in eat_today_bars), current)
 
-                        today_high = max(max(b[1] for b in today_bars), current)
-                        today_low = min(min(b[2] for b in today_bars), current)
+                    sess_extremes = extract_eat_session_extremes(intraday_bars, now_eat.date())
 
-                        # Asian Session: 00:00 - 07:00 UTC (03:00 - 10:00 EAT)
-                        asian_bars = [b for b in today_bars if 0 <= b[0].hour < 7]
-                        asian_high = max(b[1] for b in asian_bars) if asian_bars else None
-                        asian_low = min(b[2] for b in asian_bars) if asian_bars else None
+                    h1_source = hourly_bars if hourly_bars else intraday_bars
+                    recent_h = [b[1] for b in h1_source[-48:]]
+                    recent_l = [b[2] for b in h1_source[-48:]]
+                    tol = EQ_TOLERANCE_MAP.get(sym, 0.0005)
+                    eqh, eql = detect_equal_levels(
+                        recent_h,
+                        recent_l,
+                        tol,
+                        current_price=current,
+                    )
 
-                        # London Session: 07:00 - 12:00 UTC (10:00 - 15:00 EAT)
-                        london_bars = [b for b in today_bars if 7 <= b[0].hour < 12]
-                        london_high = max(b[1] for b in london_bars) if london_bars else None
-                        london_low = min(b[2] for b in london_bars) if london_bars else None
-
-                        recent_h = [b[1] for b in hourly_bars[-48:]]
-                        recent_l = [b[2] for b in hourly_bars[-48:]]
-                        tol = EQ_TOLERANCE_MAP.get(sym, 0.0005)
-                        eqh, eql = detect_equal_levels(recent_h, recent_l, tol)
-
-                        return {
-                            "current": current,
-                            "pdh": pdh,
-                            "pdl": pdl,
-                            "pmh": pmh,
-                            "pml": pml,
-                            "asian_high": asian_high,
-                            "asian_low": asian_low,
-                            "london_high": london_high,
-                            "london_low": london_low,
-                            "eqh": eqh,
-                            "eql": eql,
-                            "adr_5d": adr_5d,
-                            "today_high": today_high,
-                            "today_low": today_low,
-                            "source": "LIVE_MARKET",
-                        }
+                    return {
+                        "current": current,
+                        "pdh": pdh,
+                        "pdl": pdl,
+                        "pwh": pwh,
+                        "pwl": pwl,
+                        "pmh": pmh,
+                        "pml": pml,
+                        "asian_high": sess_extremes["asian_high"],
+                        "asian_low": sess_extremes["asian_low"],
+                        "frankfurt_high": sess_extremes["frankfurt_high"],
+                        "frankfurt_low": sess_extremes["frankfurt_low"],
+                        "london_high": sess_extremes["london_high"],
+                        "london_low": sess_extremes["london_low"],
+                        "ny_high": sess_extremes["ny_high"],
+                        "ny_low": sess_extremes["ny_low"],
+                        "eqh": eqh,
+                        "eql": eql,
+                        "adr_5d": adr_5d,
+                        "today_high": today_high,
+                        "today_low": today_low,
+                        "source": "LIVE_MARKET",
+                    }
             except Exception:
                 pass
 
@@ -410,7 +607,7 @@ class MarketLevelsEngine:
 
     def build_instrument_playbook(
         self,
-        inst: SynthesizedInstrumentBias,
+        inst: Any,
         market_data: dict[str, Any] | None = None,
         reference_time: datetime | None = None,
     ) -> InstrumentPlaybook:
@@ -423,12 +620,18 @@ class MarketLevelsEngine:
         current = float(data["current"])
         pdh = float(data["pdh"])
         pdl = float(data["pdl"])
+        pwh = float(data.get("pwh", pdh))
+        pwl = float(data.get("pwl", pdl))
         pmh = float(data["pmh"])
         pml = float(data["pml"])
         asian_high = float(data["asian_high"]) if data.get("asian_high") is not None else None
         asian_low = float(data["asian_low"]) if data.get("asian_low") is not None else None
+        frankfurt_high = float(data["frankfurt_high"]) if data.get("frankfurt_high") is not None else None
+        frankfurt_low = float(data["frankfurt_low"]) if data.get("frankfurt_low") is not None else None
         london_high = float(data["london_high"]) if data.get("london_high") is not None else None
         london_low = float(data["london_low"]) if data.get("london_low") is not None else None
+        ny_high = float(data["ny_high"]) if data.get("ny_high") is not None else None
+        ny_low = float(data["ny_low"]) if data.get("ny_low") is not None else None
         eqh = float(data["eqh"]) if data.get("eqh") is not None else None
         eql = float(data["eql"]) if data.get("eql") is not None else None
         adr_5d = float(data["adr_5d"])
@@ -442,6 +645,8 @@ class MarketLevelsEngine:
         p_str = format_price(inst.symbol, current)
         pdh_str = format_price(inst.symbol, pdh)
         pdl_str = format_price(inst.symbol, pdl)
+        pwh_str = format_price(inst.symbol, pwh)
+        pwl_str = format_price(inst.symbol, pwl)
         pmh_str = format_price(inst.symbol, pmh)
         pml_str = format_price(inst.symbol, pml)
 
@@ -455,15 +660,18 @@ class MarketLevelsEngine:
         else:
             zone = "DISCOUNT"
 
-        # Detect live sweeps of Monthly, Daily, Session, and EQH/EQL pools
+        # Detect live sweeps of Monthly, Weekly, Daily, exact EAT Session, and EQH/EQL pools
         sweep_status = "UNTOUCHED"
         swept_bearish_pool: str | None = None
         swept_bullish_pool: str | None = None
 
         bearish_pools: list[tuple[str, float | None]] = [
             ("PMH", pmh),
+            ("PWH", pwh),
             ("PDH", pdh),
+            ("NY HIGH", ny_high),
             ("LDN HIGH", london_high),
+            ("FF HIGH", frankfurt_high),
             ("ASIA HIGH", asian_high),
             ("EQH", eqh),
         ]
@@ -474,8 +682,11 @@ class MarketLevelsEngine:
 
         bullish_pools: list[tuple[str, float | None]] = [
             ("PML", pml),
+            ("PWL", pwl),
             ("PDL", pdl),
+            ("NY LOW", ny_low),
             ("LDN LOW", london_low),
+            ("FF LOW", frankfurt_low),
             ("ASIA LOW", asian_low),
             ("EQL", eql),
         ]
@@ -489,18 +700,26 @@ class MarketLevelsEngine:
         elif swept_bullish_pool:
             sweep_status = f"SWEPT {swept_bullish_pool}"
 
-        # Format multi-tier watch levels string
         level_parts = [
             f"PDH {pdh_str} / PDL {pdl_str}",
+            f"PWH {pwh_str} / PWL {pwl_str}",
             f"PMH {pmh_str} / PML {pml_str}",
         ]
         if asian_high is not None and asian_low is not None:
             level_parts.append(
                 f"ASIA {format_price(inst.symbol, asian_high)} / {format_price(inst.symbol, asian_low)}"
             )
+        if frankfurt_high is not None and frankfurt_low is not None:
+            level_parts.append(
+                f"FF {format_price(inst.symbol, frankfurt_high)} / {format_price(inst.symbol, frankfurt_low)}"
+            )
         if london_high is not None and london_low is not None:
             level_parts.append(
                 f"LDN {format_price(inst.symbol, london_high)} / {format_price(inst.symbol, london_low)}"
+            )
+        if ny_high is not None and ny_low is not None:
+            level_parts.append(
+                f"NY {format_price(inst.symbol, ny_high)} / {format_price(inst.symbol, ny_low)}"
             )
         if eqh is not None or eql is not None:
             eqh_txt = format_price(inst.symbol, eqh) if eqh is not None else "-"
@@ -509,10 +728,9 @@ class MarketLevelsEngine:
 
         watch_levels = " | ".join(level_parts)
 
-        # Check ADR exhaustion (played-out setup prevention)
         near_today_low = today_range > 0 and ((current - today_low) / today_range) <= 0.30
         near_today_high = today_range > 0 and ((today_high - current) / today_range) <= 0.30
-        eat_hour = now.astimezone(EAT).hour
+        in_killzone, killzone_label = detect_active_eat_killzone(now)
 
         if inst.alignment == "CONFLICTED":
             setup_status = "CONFLICTED"
@@ -542,13 +760,17 @@ class MarketLevelsEngine:
                     else (
                         f"LDN HIGH {format_price(inst.symbol, london_high)}"
                         if london_high is not None
-                        else f"PDH {pdh_str}"
+                        else (
+                            f"ASIA HIGH {format_price(inst.symbol, asian_high)}"
+                            if asian_high is not None
+                            else f"PDH {pdh_str}"
+                        )
                     )
                 )
-                session_note = " (Low-liq hours: wait for 10:00/15:00 EAT)" if (eat_hour >= 21 or eat_hour < 9) else ""
+                window_note = "" if in_killzone else f" [{killzone_label}]"
                 playbook = (
                     f"WAIT FOR SHORT ({adr_used_pct:.0f}% ADR): Let price sweep {liq_pool} / PDH {pdh_str} "
-                    f"into a >1H bearish POI, then enter on M15 shift down toward PDL {pdl_str}.{session_note}"
+                    f"into a >1H bearish POI, then enter on M15 shift down toward PDL {pdl_str}.{window_note}"
                 )
         elif inst.final_bias == "BULLISH" and inst.conviction_tier in {"HIGH", "MEDIUM"}:
             if adr_used_pct >= 85.0 and near_today_high and not swept_bullish_pool:
@@ -572,13 +794,17 @@ class MarketLevelsEngine:
                     else (
                         f"LDN LOW {format_price(inst.symbol, london_low)}"
                         if london_low is not None
-                        else f"PDL {pdl_str}"
+                        else (
+                            f"ASIA LOW {format_price(inst.symbol, asian_low)}"
+                            if asian_low is not None
+                            else f"PDL {pdl_str}"
+                        )
                     )
                 )
-                session_note = " (Low-liq hours: wait for 10:00/15:00 EAT)" if (eat_hour >= 21 or eat_hour < 9) else ""
+                window_note = "" if in_killzone else f" [{killzone_label}]"
                 playbook = (
                     f"WAIT FOR LONG ({adr_used_pct:.0f}% ADR): Let price sweep {liq_pool} / PDL {pdl_str} "
-                    f"into a >1H bullish POI, then enter on M15 shift up toward PDH {pdh_str}.{session_note}"
+                    f"into a >1H bullish POI, then enter on M15 shift up toward PDH {pdh_str}.{window_note}"
                 )
         else:
             setup_status = "NO EDGE"
@@ -592,12 +818,18 @@ class MarketLevelsEngine:
             current_price=current,
             pdh=pdh,
             pdl=pdl,
+            pwh=pwh,
+            pwl=pwl,
             pmh=pmh,
             pml=pml,
             asian_high=asian_high,
             asian_low=asian_low,
+            frankfurt_high=frankfurt_high,
+            frankfurt_low=frankfurt_low,
             london_high=london_high,
             london_low=london_low,
+            ny_high=ny_high,
+            ny_low=ny_low,
             eqh=eqh,
             eql=eql,
             adr_5d=round(adr_5d, 5),
