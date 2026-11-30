@@ -26,13 +26,33 @@ def load_or_initialize_snapshot(
     return payload
 
 
+def _bias_badge_class(bias: str) -> str:
+    upper = bias.upper()
+    if upper == "BULLISH":
+        return "badge-bull"
+    if upper == "BEARISH":
+        return "badge-bear"
+    return "badge-neut"
+
+
+def _alignment_badge_class(alignment: str) -> str:
+    upper = alignment.upper()
+    if upper == "CONFIRMED":
+        return "badge-bull"
+    if upper == "CONFLICTED":
+        return "badge-bear"
+    if upper == "SHOCK_DRIVEN":
+        return "badge-blue"
+    return "badge-neut"
+
+
 def render_dashboard_html(
     snapshot_payload: dict[str, Any],
     auto_refresh_seconds: int = 30,
 ) -> str:
     """
-    Render a high-contrast, minimalist black-and-white institutional
-    desk dashboard from a persisted NIFDA snapshot dictionary.
+    Render a high-readability dark slate trading desk dashboard with
+    semantic emerald green, crimson red, and cobalt blue indicators.
     """
     raw_ts = snapshot_payload.get("timestamp", datetime.now(timezone.utc).isoformat())
     try:
@@ -59,17 +79,21 @@ def render_dashboard_html(
         confidence = html.escape(str(info.get("confidence", "LOW")))
         regime = html.escape(str(info.get("regime", "MIXED")))
         score = float(info.get("strength_score", 0.0))
-        badge_cls = "badge-solid" if direction == "BULLISH" else ("badge-outline" if direction == "BEARISH" else "badge-muted")
+
+        badge_cls = _bias_badge_class(direction)
+        score_cls = "text-bull" if score > 0 else ("text-bear" if score < 0 else "text-neut")
+        card_accent = "card-bull" if direction == "BULLISH" else ("card-bear" if direction == "BEARISH" else "card-neut")
+
         currency_cards.append(
             f"""
-            <div class="card">
+            <div class="card {card_accent}">
                 <div class="card-top">
                     <span class="ccy-code">{html.escape(code)}</span>
                     <span class="badge {badge_cls}">{direction}</span>
                 </div>
-                <div class="score">{score:+.2f}</div>
-                <div class="meta">CONFIDENCE: {confidence}</div>
-                <div class="meta">REGIME: {regime}</div>
+                <div class="score {score_cls}">{score:+.2f}</div>
+                <div class="meta">CONFIDENCE: <span class="meta-val">{confidence}</span></div>
+                <div class="meta">REGIME: <span class="meta-val">{regime}</span></div>
             </div>
             """
         )
@@ -101,18 +125,23 @@ def render_dashboard_html(
         shock_bias = html.escape(str(inst.get("intraday_shock_bias", "NEUTRAL")))
         alignment = html.escape(str(inst.get("alignment", "NEUTRAL")))
         driver = html.escape(str(inst.get("primary_driver", "")))
+
         row_cls = "row-high" if tier == "HIGH" and final_bias != "NEUTRAL" else ""
-        bias_cls = "badge-solid" if final_bias == "BULLISH" else ("badge-outline" if final_bias == "BEARISH" else "badge-muted")
+        bias_cls = _bias_badge_class(final_bias)
+        align_cls = _alignment_badge_class(alignment)
+        struct_cls = "text-bull" if struct_bias == "BULLISH" else ("text-bear" if struct_bias == "BEARISH" else "text-neut")
+        shock_cls = "text-bull" if shock_bias == "BULLISH" else ("text-bear" if shock_bias == "BEARISH" else "text-neut")
+        tier_cls = "text-blue bold" if tier == "HIGH" else ("text-amber" if tier == "MEDIUM" else "text-neut")
 
         table_rows.append(
             f"""
             <tr class="{row_cls}">
-                <td class="mono bold">{html.escape(sym)}</td>
+                <td class="mono bold symbol-cell">{html.escape(sym)}</td>
                 <td><span class="badge {bias_cls}">{final_bias}</span></td>
-                <td class="mono">{tier} ({conv:.2f})</td>
-                <td class="mono">{struct_bias}</td>
-                <td class="mono">{shock_bias}</td>
-                <td class="mono">{alignment}</td>
+                <td class="mono {tier_cls}">{tier} ({conv:.2f})</td>
+                <td class="mono {struct_cls}">{struct_bias}</td>
+                <td class="mono {shock_cls}">{shock_bias}</td>
+                <td><span class="badge {align_cls}">{alignment}</span></td>
                 <td class="driver">{driver}</td>
             </tr>
             """
@@ -127,12 +156,24 @@ def render_dashboard_html(
     <title>NIFDA AI // FUNDAMENTAL DESK TERMINAL</title>
     <style>
         :root {{
-            --bg: #080808;
-            --surface: #111111;
-            --border: #2a2a2a;
-            --border-strong: #ffffff;
-            --text: #f4f4f4;
-            --muted: #9a9a9a;
+            --bg: #0b0f17;
+            --surface: #111827;
+            --surface-elevated: #162033;
+            --border: #1f2937;
+            --text: #f3f4f6;
+            --muted: #9ca3af;
+            --bull: #10b981;
+            --bull-bg: rgba(16, 185, 129, 0.14);
+            --bull-border: rgba(16, 185, 129, 0.45);
+            --bear: #ef4444;
+            --bear-bg: rgba(239, 68, 68, 0.14);
+            --bear-border: rgba(239, 68, 68, 0.45);
+            --blue: #38bdf8;
+            --blue-btn: #2563eb;
+            --blue-btn-hover: #1d4ed8;
+            --blue-bg: rgba(56, 189, 248, 0.14);
+            --blue-border: rgba(56, 189, 248, 0.45);
+            --amber: #f59e0b;
         }}
         * {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
@@ -140,25 +181,33 @@ def render_dashboard_html(
             color: var(--text);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             padding: 24px;
-            line-height: 1.45;
+            line-height: 1.5;
         }}
-        .container {{ max-width: 1200px; margin: 0 auto; }}
+        .container {{ max-width: 1240px; margin: 0 auto; }}
         header {{
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
-            align-items: flex-end;
-            border-bottom: 2px solid var(--border-strong);
-            padding-bottom: 16px;
+            align-items: center;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 18px;
             margin-bottom: 24px;
-            gap: 12px;
+            gap: 14px;
         }}
-        h1 {{ font-size: 1.45rem; letter-spacing: 0.12em; font-weight: 800; }}
-        .subtitle {{ color: var(--muted); font-size: 0.82rem; letter-spacing: 0.06em; margin-top: 4px; }}
+        .brand {{ display: flex; align-items: center; gap: 10px; }}
+        .live-dot {{
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: var(--bull);
+            box-shadow: 0 0 10px var(--bull);
+        }}
+        h1 {{ font-size: 1.35rem; letter-spacing: 0.08em; font-weight: 800; color: #ffffff; }}
+        .subtitle {{ color: var(--muted); font-size: 0.82rem; letter-spacing: 0.04em; margin-top: 3px; }}
         .status-bar {{
             display: flex;
             flex-wrap: wrap;
-            gap: 12px;
+            gap: 10px;
             align-items: center;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
             font-size: 0.8rem;
@@ -166,87 +215,123 @@ def render_dashboard_html(
         .pill {{
             border: 1px solid var(--border);
             background: var(--surface);
-            padding: 6px 10px;
+            padding: 7px 12px;
+            border-radius: 6px;
+            color: var(--text);
         }}
+        .pill-session {{
+            border-color: var(--blue-border);
+            background: var(--blue-bg);
+            color: var(--blue);
+            font-weight: 700;
+        }}
+        .text-bull {{ color: var(--bull); }}
+        .text-bear {{ color: var(--bear); }}
+        .text-blue {{ color: var(--blue); }}
+        .text-amber {{ color: var(--amber); }}
+        .text-neut {{ color: var(--muted); }}
         .btn {{
-            background: #ffffff;
-            color: #080808;
-            border: 1px solid #ffffff;
-            padding: 6px 12px;
+            background: var(--blue-btn);
+            color: #ffffff;
+            border: 1px solid var(--blue-btn);
+            padding: 7px 14px;
+            border-radius: 6px;
             font-weight: 700;
             font-size: 0.78rem;
-            letter-spacing: 0.06em;
+            letter-spacing: 0.05em;
             cursor: pointer;
             text-decoration: none;
+            transition: background 0.15s ease;
         }}
-        .btn:hover {{ background: #dcdcdc; }}
+        .btn:hover {{ background: var(--blue-btn-hover); }}
+        .btn-secondary {{
+            background: var(--surface);
+            color: var(--text);
+            border: 1px solid var(--border);
+        }}
+        .btn-secondary:hover {{ background: var(--surface-elevated); }}
         .section-title {{
             font-size: 0.78rem;
-            letter-spacing: 0.14em;
-            color: var(--muted);
+            letter-spacing: 0.12em;
+            color: var(--blue);
             margin-bottom: 12px;
             font-weight: 700;
         }}
         .grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
             gap: 14px;
             margin-bottom: 28px;
         }}
         .card {{
             background: var(--surface);
             border: 1px solid var(--border);
+            border-top: 3px solid var(--border);
+            border-radius: 8px;
             padding: 16px;
         }}
+        .card-bull {{ border-top-color: var(--bull); }}
+        .card-bear {{ border-top-color: var(--bear); }}
+        .card-neut {{ border-top-color: #4b5563; }}
         .card-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
-        .ccy-code {{ font-size: 1.15rem; font-weight: 800; letter-spacing: 0.08em; }}
+        .ccy-code {{ font-size: 1.2rem; font-weight: 800; letter-spacing: 0.06em; color: #ffffff; }}
         .score {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 1.65rem;
-            font-weight: 700;
-            margin-bottom: 8px;
+            font-size: 1.75rem;
+            font-weight: 800;
+            margin-bottom: 10px;
         }}
         .meta {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 0.75rem;
+            font-size: 0.76rem;
             color: var(--muted);
+            margin-top: 2px;
         }}
+        .meta-val {{ color: var(--text); }}
         .badge {{
             display: inline-block;
-            padding: 2px 8px;
+            padding: 3px 9px;
+            border-radius: 5px;
             font-size: 0.72rem;
             font-weight: 700;
-            letter-spacing: 0.08em;
+            letter-spacing: 0.06em;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }}
-        .badge-solid {{ background: #ffffff; color: #080808; border: 1px solid #ffffff; }}
-        .badge-outline {{ background: transparent; color: #ffffff; border: 1px solid #ffffff; }}
-        .badge-muted {{ background: #1c1c1c; color: #9a9a9a; border: 1px solid #333333; }}
+        .badge-bull {{ background: var(--bull-bg); color: var(--bull); border: 1px solid var(--bull-border); }}
+        .badge-bear {{ background: var(--bear-bg); color: var(--bear); border: 1px solid var(--bear-border); }}
+        .badge-blue {{ background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-border); }}
+        .badge-neut {{ background: #1f2937; color: var(--muted); border: 1px solid #374151; }}
         .table-wrap {{
             border: 1px solid var(--border);
+            border-radius: 8px;
             background: var(--surface);
             overflow-x: auto;
         }}
-        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.86rem; }}
+        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; }}
         th {{
-            padding: 12px 14px;
-            border-bottom: 1px solid var(--border-strong);
+            padding: 13px 15px;
+            background: #0f1623;
+            border-bottom: 1px solid var(--border);
             font-size: 0.74rem;
-            letter-spacing: 0.1em;
+            letter-spacing: 0.09em;
             color: var(--muted);
             font-weight: 700;
         }}
-        td {{ padding: 12px 14px; border-bottom: 1px solid var(--border); }}
-        tr.row-high {{ background: #171717; }}
+        td {{ padding: 13px 15px; border-bottom: 1px solid var(--border); }}
+        tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
+        tr.row-high {{ background: rgba(56, 189, 248, 0.04); }}
+        .symbol-cell {{ color: #ffffff; font-size: 0.92rem; }}
         .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
         .bold {{ font-weight: 700; }}
-        .driver {{ color: #d0d0d0; font-size: 0.82rem; }}
+        .driver {{ color: #d1d5db; font-size: 0.84rem; }}
         footer {{
             margin-top: 20px;
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
+            gap: 10px;
             color: var(--muted);
-            font-size: 0.76rem;
+            font-size: 0.78rem;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }}
     </style>
@@ -255,14 +340,20 @@ def render_dashboard_html(
     <div class="container">
         <header>
             <div>
-                <h1>NIFDA AI // DESK INTELLIGENCE</h1>
+                <div class="brand">
+                    <span class="live-dot"></span>
+                    <h1>NIFDA AI // DESK INTELLIGENCE</h1>
+                </div>
                 <div class="subtitle">DETERMINISTIC MACRO &amp; CROSS-ASSET FUNDAMENTAL ENGINE</div>
             </div>
             <div class="status-bar">
-                <span class="pill">SESSION: {html.escape(session_name)}</span>
-                <span class="pill">STRONGEST: {strongest} | WEAKEST: {weakest}</span>
-                <a class="btn" href="/api/refresh">REFRESH CYCLE</a>
-                <a class="btn" href="/api/snapshot">JSON API</a>
+                <span class="pill pill-session">SESSION: {html.escape(session_name)}</span>
+                <span class="pill">
+                    STRONGEST: <strong class="text-bull">{strongest}</strong> &nbsp;|&nbsp;
+                    WEAKEST: <strong class="text-bear">{weakest}</strong>
+                </span>
+                <button id="refresh-btn" class="btn" onclick="triggerRefresh()">REFRESH CYCLE</button>
+                <a class="btn btn-secondary" href="/api/snapshot" target="_blank">JSON API</a>
             </div>
         </header>
 
@@ -292,10 +383,24 @@ def render_dashboard_html(
         </div>
 
         <footer>
-            <span>UPDATED: {formatted_ts}</span>
+            <span>UPDATED: <strong class="text-blue">{formatted_ts}</strong></span>
             <span>AUTO-REFRESH: {auto_refresh_seconds}S // NO EXECUTION SIGNALS</span>
         </footer>
     </div>
+    <script>
+        async function triggerRefresh() {{
+            const btn = document.getElementById("refresh-btn");
+            btn.textContent = "POLLING...";
+            btn.disabled = true;
+            try {{
+                await fetch("/api/refresh");
+                window.location.reload();
+            }} catch (err) {{
+                btn.textContent = "RETRY REFRESH";
+                btn.disabled = false;
+            }}
+        }}
+    </script>
 </body>
 </html>
 """
@@ -309,7 +414,7 @@ def create_dashboard_server(
 ) -> ThreadingHTTPServer:
     """
     Create a threaded HTTP server exposing:
-      - GET /            -> High-contrast black-and-white HTML dashboard
+      - GET /             -> Color-coded dark slate HTML desk dashboard
       - GET /api/snapshot -> Current persisted NIFDA snapshot JSON
       - GET /api/refresh  -> Run a fresh poll cycle and return JSON summary
     """
@@ -374,7 +479,6 @@ def create_dashboard_server(
             self.wfile.write(not_found)
 
         def log_message(self, format: str, *args: Any) -> None:
-            # Suppress noisy standard HTTP access logs during automated tests
             return
 
     return ThreadingHTTPServer((host, port), NIFDADashboardHandler)
@@ -404,4 +508,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    
