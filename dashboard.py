@@ -102,6 +102,79 @@ def _render_liquidity_stack(pb: InstrumentPlaybook) -> str:
     return "".join(lines)
 
 
+def _render_desk_guide_section() -> str:
+    return """
+        <div class="section-title" style="margin-top: 28px;">03 // DESK KEY, MACRO GLOSSARY &amp; HOW TO USE</div>
+        <div class="guide-grid">
+            <div class="guide-card">
+                <div class="guide-header">HOW TO USE THIS DESK (4-STEP ROUTINE)</div>
+                <ol class="guide-list">
+                    <li>
+                        <strong>Filter News Catalysts (EAT):</strong> Check the top <em>Upcoming Catalysts</em> bar first. Never enter a trade right before a High-Impact release on your pair.
+                    </li>
+                    <li>
+                        <strong>Pair Strongest vs. Weakest:</strong> Match the strongest green currency (<span class="text-bull">+7.50 to +15.00+</span>) against the weakest red currency (<span class="text-bear">-7.50 to -15.00+</span>) and focus only on <span class="text-blue">HIGH</span> conviction rows.
+                    </li>
+                    <li>
+                        <strong>Check Fuel (% ADR) &amp; Status:</strong> Only trade <span class="text-blue">READY / WAIT</span> or <span class="text-bull">SWEPT &amp; ACTIVE</span> rows under <strong>85% ADR</strong>. If marked <span class="text-bear">PLAYED OUT</span>, the daily move is spent—do not chase.
+                    </li>
+                    <li>
+                        <strong>Execute in Your EAT Windows:</strong> During <strong>Asia (02:00–08:30)</strong>, <strong>FF (09:50–10:50)</strong>, <strong>London (11:00–12:30)</strong>, or <strong>NY (17:00–18:00 EAT)</strong>, wait for a liquidity sweep into a <strong>&gt;1H POI (OB/FVG)</strong> + <strong>M15 shift</strong>.
+                    </li>
+                </ol>
+            </div>
+
+            <div class="guide-card">
+                <div class="guide-header">MACRO &amp; CENTRAL BANK GLOSSARY</div>
+                <ul class="guide-list">
+                    <li>
+                        <strong class="text-bull">HAWKISH:</strong> Central bank favors raising or keeping interest rates high to cool inflation. <span class="guide-note">Bullish for that currency; bearish for XAUUSD.</span>
+                    </li>
+                    <li>
+                        <strong class="text-bear">DOVISH:</strong> Central bank favors cutting rates or easing policy to support jobs and growth. <span class="guide-note">Bearish for that currency; bullish for XAUUSD.</span>
+                    </li>
+                    <li>
+                        <strong class="text-blue">INFLATIONARY / REFLATIONARY:</strong> Rising prices alongside strong economic growth and a Hawkish central bank. <span class="guide-note">Sustained upward tailwind for the currency.</span>
+                    </li>
+                    <li>
+                        <strong class="text-amber">STAGFLATIONARY:</strong> Hot inflation paired with weak/shrinking growth. <span class="guide-note">Creates choppy FX; favors Gold (XAUUSD) over equities.</span>
+                    </li>
+                    <li>
+                        <strong class="text-bear">DISINFLATIONARY SLOWDOWN:</strong> Cooling inflation + weak growth + Dovish policy. <span class="guide-note">Heavy downward pressure on the currency.</span>
+                    </li>
+                    <li>
+                        <strong class="text-bull">GOLDILOCKS:</strong> Cooling inflation + steady growth. <span class="guide-note">Risk-on environment favoring US_EQUITIES.</span>
+                    </li>
+                </ul>
+            </div>
+
+            <div class="guide-card">
+                <div class="guide-header">SCORES, SWEEPS &amp; STATUS KEY</div>
+                <ul class="guide-list">
+                    <li>
+                        <strong>Strength Score (0 to ±20+):</strong> Open-ended sum of weighted macro surprises. <span class="guide-note">0 to ±3 = Choppy; ±3 to ±7.5 = Moderate; ±7.5 to ±15+ = Strong institutional trend. A 12+ pt spread maxes conviction at 1.00.</span>
+                    </li>
+                    <li>
+                        <strong>ADR (% Used):</strong> Average Daily Range (5-day fuel tank). <span class="guide-note">Under 65% = fresh room to run; ≥ 85% at extremes = exhausted.</span>
+                    </li>
+                    <li>
+                        <strong class="text-blue">CONFIRMED vs. CONFLICTED:</strong> <em>Confirmed</em> means multi-week macro and today's news agree. <em>Conflicted</em> means they clash—stay flat.
+                    </li>
+                    <li>
+                        <strong class="text-blue">READY / WAIT:</strong> Resting liquidity (PDH/PDL, PWH/PWL, PMH/PML, Session H/L, EQH/EQL) is untouched—wait for the sweep + &gt;1H POI tap.
+                    </li>
+                    <li>
+                        <strong class="text-bull">SWEPT &amp; ACTIVE:</strong> Price already wicked past a key liquidity pool today—look for your &gt;1H POI + M15 entry trigger.
+                    </li>
+                    <li>
+                        <strong class="text-bear">PLAYED OUT:</strong> ≥ 85% ADR already used near daily highs/lows—wait for the next session reset.
+                    </li>
+                </ul>
+            </div>
+        </div>
+    """
+
+
 def render_dashboard_html(
     snapshot_payload: dict[str, Any],
     upcoming_events: list[UpcomingEvent] | None = None,
@@ -111,7 +184,8 @@ def render_dashboard_html(
     """
     Render the color-coded dark slate desk terminal in Kenyan Time (EAT / UTC+3)
     with upcoming news countdowns, ADR exhaustion gauges, multi-timeframe
-    liquidity levels (using exact EAT session windows), and >1H POI playbooks.
+    liquidity levels (using exact EAT session windows), >1H POI playbooks,
+    and an on-screen desk key & macro glossary.
     """
     raw_ts = snapshot_payload.get("timestamp", datetime.now(timezone.utc).isoformat())
     try:
@@ -262,6 +336,8 @@ def render_dashboard_html(
             </tr>
             """
         )
+
+    desk_guide_html = _render_desk_guide_section()
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -508,10 +584,47 @@ def render_dashboard_html(
         }}
         .playbook-text {{ color: #f3f4f6; font-size: 0.83rem; font-weight: 500; }}
         .driver-sub {{ color: var(--muted); font-size: 0.74rem; margin-top: 4px; }}
+        .guide-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+            gap: 16px;
+            margin-bottom: 22px;
+        }}
+        .guide-card {{
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-left: 3px solid var(--blue);
+            border-radius: 8px;
+            padding: 16px 18px;
+        }}
+        .guide-header {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.76rem;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            color: #ffffff;
+            margin-bottom: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--border);
+        }}
+        .guide-list {{
+            padding-left: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            font-size: 0.82rem;
+            color: #d1d5db;
+        }}
+        .guide-note {{
+            color: var(--muted);
+            font-size: 0.78rem;
+        }}
         .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
         .bold {{ font-weight: 700; }}
         footer {{
             margin-top: 18px;
+            padding-top: 12px;
+            border-top: 1px solid var(--border);
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
@@ -567,6 +680,8 @@ def render_dashboard_html(
                 </tbody>
             </table>
         </div>
+
+        {desk_guide_html}
 
         <footer>
             <span>UPDATED: <strong class="text-blue">{formatted_ts}</strong></span>
