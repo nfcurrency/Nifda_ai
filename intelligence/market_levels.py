@@ -739,7 +739,7 @@ class MarketLevelsEngine:
                 f"PDL {pdl_str} and PDH {pdh_str} until alignment confirms."
             )
         elif inst.final_bias == "BEARISH" and inst.conviction_tier in {"HIGH", "MEDIUM"}:
-            if adr_used_pct >= 85.0 and near_today_low and not swept_bearish_pool:
+            if adr_used_pct >= 85.0 and near_today_low:
                 setup_status = "PLAYED OUT"
                 playbook = (
                     f"PLAYED OUT ({adr_used_pct:.0f}% ADR USED): Daily expansion already exhausted near lows. "
@@ -773,7 +773,7 @@ class MarketLevelsEngine:
                     f"into a >1H bearish POI, then enter on M15 shift down toward PDL {pdl_str}.{window_note}"
                 )
         elif inst.final_bias == "BULLISH" and inst.conviction_tier in {"HIGH", "MEDIUM"}:
-            if adr_used_pct >= 85.0 and near_today_high and not swept_bullish_pool:
+            if adr_used_pct >= 85.0 and near_today_high:
                 setup_status = "PLAYED OUT"
                 playbook = (
                     f"PLAYED OUT ({adr_used_pct:.0f}% ADR USED): Daily expansion already exhausted near highs. "
