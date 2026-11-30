@@ -456,44 +456,22 @@ def is_wick_rejection_sweep(
     direction: str,
     current_price: float,
 ) -> bool:
-    """
-    Verify a true stop-hunt wick rejection rather than a displacement breakout:
-      - direction == 'BEARISH': a candle wicked above `level` (hi > level) and
-        closed back below `level` (close <= level), `current_price < level`,
-        and no subsequent candle closed cleanly above `level`.
-      - direction == 'BULLISH': a candle wicked below `level` (lo < level) and
-        closed back above `level` (close >= level), `current_price > level`,
-        and no subsequent candle closed cleanly below `level`.
-    """
     if not bars:
         return False
 
-    if direction == "BEARISH":
+    if direction == 'BEARISH':
         if current_price >= level:
             return False
-        swept_idx: int | None = None
-        for idx, (_, hi, _, cl) in enumerate(bars):
-            if hi > level and cl <= level:
-                swept_idx = idx
-        if swept_idx is None:
+        if any(b[3] > level for b in bars):
             return False
-        # Invalidate if a later candle closed above the level (breakout displacement)
-        if any(b[3] > level for b in bars[swept_idx + 1 :]):
-            return False
-        return True
+        return any(b[1] > level and b[3] <= level for b in bars)
 
-    if direction == "BULLISH":
+    if direction == 'BULLISH':
         if current_price <= level:
             return False
-        swept_idx = None
-        for idx, (_, _, lo, cl) in enumerate(bars):
-            if lo < level and cl >= level:
-                swept_idx = idx
-        if swept_idx is None:
+        if any(b[3] < level for b in bars):
             return False
-        if any(b[3] < level for b in bars[swept_idx + 1 :]):
-            return False
-        return True
+        return any(b[2] < level and b[3] >= level for b in bars)
 
     return False
 
