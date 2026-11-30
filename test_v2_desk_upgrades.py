@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+﻿from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 
@@ -92,13 +92,13 @@ def main():
         "pml": 1.11095,
         "asian_high": 1.09401,
         "asian_low": 1.09120,
-        "frankfurt_high": 1.09360,
+        "frankfurt_high": 1.09410,
         "frankfurt_low": 1.09180,
-        "london_high": 1.09380,
+        "london_high": 1.09420,
         "london_low": 1.09150,
         "ny_high": None,
         "ny_low": None,
-        "eqh": 1.09401,
+        "eqh": 1.09420,
         "eql": 1.08820,
         "adr_5d": 0.00800,
         "today_high": 1.09401,
