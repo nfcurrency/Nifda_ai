@@ -100,7 +100,7 @@ class MarketBiasEngine:
         ):
             return MarketBias(
                 asset="RISK",
-                bias="POSITIVE",
+                bias="BULLISH",
                 confidence="HIGH",
                 primary_driver="Strong growth with easing inflation",
                 secondary_driver="Favorable macro conditions",
@@ -116,7 +116,7 @@ class MarketBiasEngine:
         ):
             return MarketBias(
                 asset="RISK",
-                bias="NEGATIVE",
+                bias="BEARISH",
                 confidence="HIGH",
                 primary_driver="Weak growth with elevated inflation",
                 secondary_driver="Stagflationary conditions",
@@ -129,7 +129,7 @@ class MarketBiasEngine:
         if assessment.growth_bias == "POSITIVE":
             return MarketBias(
                 asset="RISK",
-                bias="POSITIVE",
+                bias="BULLISH",
                 confidence="MEDIUM",
                 primary_driver="Positive growth conditions",
                 secondary_driver="Inflation conditions are mixed",
@@ -142,7 +142,7 @@ class MarketBiasEngine:
         if assessment.growth_bias == "NEGATIVE":
             return MarketBias(
                 asset="RISK",
-                bias="NEGATIVE",
+                bias="BEARISH",
                 confidence="MEDIUM",
                 primary_driver="Negative growth conditions",
                 secondary_driver="Inflation conditions are mixed",

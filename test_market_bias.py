@@ -36,7 +36,7 @@ def main():
                 "REFLATIONARY",
             ),
             "BULLISH",
-            "POSITIVE",
+            "BULLISH",
         ),
         (
             "HAWKISH + WEAK GROWTH",
@@ -47,7 +47,7 @@ def main():
                 "STAGFLATIONARY",
             ),
             "BULLISH",
-            "NEGATIVE",
+            "BEARISH",
         ),
         (
             "DOVISH + WEAK GROWTH",
@@ -58,7 +58,7 @@ def main():
                 "DISINFLATIONARY_SLOWDOWN",
             ),
             "BEARISH",
-            "NEGATIVE",
+            "BEARISH",
         ),
         (
             "DOVISH + STRONG GROWTH",
@@ -69,7 +69,7 @@ def main():
                 "GOLDILOCKS",
             ),
             "BEARISH",
-            "POSITIVE",
+            "BULLISH",
         ),
         (
             "NEUTRAL POLICY",
@@ -94,28 +94,10 @@ def main():
         print(name)
         print("-" * 60)
 
-        print(
-            f"USD:  "
-            f"{usd.bias} | "
-            f"{usd.confidence}"
-        )
-
-        print(
-            f"RISK: "
-            f"{risk.bias} | "
-            f"{risk.confidence}"
-        )
-
-        print(
-            f"USD driver: "
-            f"{usd.primary_driver}"
-        )
-
-        print(
-            f"Risk driver: "
-            f"{risk.primary_driver}"
-        )
-
+        print(f"USD:  {usd.bias} | {usd.confidence}")
+        print(f"RISK: {risk.bias} | {risk.confidence}")
+        print(f"USD driver: {usd.primary_driver}")
+        print(f"Risk driver: {risk.primary_driver}")
         print()
 
         assert usd.bias == expected_usd
