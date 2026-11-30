@@ -1,55 +1,65 @@
-# test_unified_macro.py
+from datetime import datetime, timezone
 
-from datetime import datetime
+from intelligence.event import MarketEvent
 from intelligence.macro_context import MacroContext
+from intelligence.release_analyzer import ReleaseAnalyzer
 from intelligence.unified_macro import UnifiedMacroIntelligence
-from intelligence.release_analyzer import ReleaseAnalyzer, MarketEvent
 
 
 def test_unified_macro_empty():
-    """Validates building intelligence snapshot from an empty context."""
+    """Validate building an immutable intelligence snapshot from empty context."""
     context = MacroContext()
     unified = UnifiedMacroIntelligence.build(context)
 
     assert unified is not None
     assert isinstance(unified.timestamp, datetime)
     assert unified.snapshot is not None
-    assert unified.assessment is not None
-    assert unified.narrative is not None
-    assert isinstance(unified.biases, list)
-    print("✓ UnifiedMacroIntelligence empty context build passed.")
+    assert unified.assessment.regime == "MIXED"
+    assert unified.narrative.regime == "MIXED"
+    assert unified.biases["USD"].bias == "NEUTRAL"
+    assert unified.biases["RISK"].bias == "NEUTRAL"
+    print("Empty context build: PASS")
 
 
 def test_unified_macro_populated():
-    """Validates building intelligence snapshot with synthetic release evidence."""
+    """Validate building an intelligence snapshot with release evidence."""
     context = MacroContext()
-    analyzer = ReleaseAnalyzer()
-
-    # Add synthetic release event: Strong Nonfarm Payrolls
     event = MarketEvent(
-        indicator_id="PAYEMS",
+        event_name="US Nonfarm Payrolls",
+        category="Employment",
+        source="BLS",
+        timestamp=datetime.now(timezone.utc),
         actual=180.0,
         forecast=150.0,
         previous=150.0,
+        unit="K",
     )
-    result = analyzer.analyze(event)
-    context.add_release(result)
+    release = ReleaseAnalyzer().analyze(event, "PAYEMS")
+    context.add_release(release)
 
     unified = UnifiedMacroIntelligence.build(context)
 
-    assert unified.assessment.regime is not None
-    assert len(unified.biases) == 2
-    assert any(b.asset == "USD" for b in unified.biases)
-    assert any(b.asset == "RISK" for b in unified.biases)
+    assert unified.assessment.regime == "REFLATIONARY"
+    assert unified.narrative.regime == "REFLATIONARY"
+    assert unified.biases["USD"].bias == "BULLISH"
+    assert unified.biases["USD"].confidence == "HIGH"
+    assert unified.biases["RISK"].bias == "BULLISH"
+    assert unified.biases["RISK"].confidence == "MEDIUM"
+    assert unified.snapshot.payrolls.direction == "RISING"
 
-    print("✓ UnifiedMacroIntelligence populated context build passed.")
-    print(f"  - Derived Regime: {unified.assessment.regime}")
-    print(f"  - Generated Biases: {[(b.asset, b.bias, b.confidence) for b in unified.biases]}")
+    print("Populated context build: PASS")
+    print(f"Regime: {unified.assessment.regime}")
+    print(f"USD: {unified.biases['USD'].bias} | {unified.biases['USD'].confidence}")
+    print(f"RISK: {unified.biases['RISK'].bias} | {unified.biases['RISK'].confidence}")
 
 
-if __name__ == "__main__":
+def main():
     print("===== NIFDA UNIFIED MACRO INTELLIGENCE TEST =====")
     print()
     test_unified_macro_empty()
     test_unified_macro_populated()
-    print("\nAll UnifiedMacroIntelligence tests passed successfully!")
+    print("\nAll unified macro intelligence checks passed.")
+
+
+if __name__ == "__main__":
+    main()
