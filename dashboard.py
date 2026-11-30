@@ -1,5 +1,5 @@
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -7,23 +7,35 @@ from typing import Any
 from urllib.parse import urlparse
 
 from daemon import detect_active_session, run_poll_cycle
+from ingestion.live_feeds import UpcomingEvent, UpcomingEventsStore
+from intelligence.market_levels import InstrumentPlaybook, MarketLevelsStore
 from intelligence.persistence import SnapshotStore
 
 
-def load_or_initialize_snapshot(
+EAT = timezone(timedelta(hours=3), name="EAT")
+
+
+def load_or_initialize_desk_state(
     state_dir: str = ".nifda_state",
     use_live_feeds: bool = False,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[UpcomingEvent], dict[str, InstrumentPlaybook]]:
     """
-    Load the latest persisted snapshot dictionary, running an initial
-    poll cycle automatically if no snapshot exists on disk yet.
+    Load the latest snapshot, upcoming EAT news events, and live price/PDH/PDL
+    entry playbooks, initializing them on first run if absent.
     """
     store = SnapshotStore(state_dir=state_dir)
+    upcoming_store = UpcomingEventsStore(state_dir=state_dir)
+    levels_store = MarketLevelsStore(state_dir=state_dir)
+
     payload = store.load_previous_snapshot_dict()
-    if payload is None:
+    playbooks = levels_store.load()
+    if payload is None or not playbooks:
         run_poll_cycle(state_dir=state_dir, use_live_feeds=use_live_feeds)
         payload = store.load_previous_snapshot_dict() or {}
-    return payload
+        playbooks = levels_store.load()
+
+    upcoming = upcoming_store.load()
+    return payload, upcoming, playbooks
 
 
 def _bias_badge_class(bias: str) -> str:
@@ -48,23 +60,58 @@ def _alignment_badge_class(alignment: str) -> str:
 
 def render_dashboard_html(
     snapshot_payload: dict[str, Any],
+    upcoming_events: list[UpcomingEvent] | None = None,
+    playbooks: dict[str, InstrumentPlaybook] | None = None,
     auto_refresh_seconds: int = 30,
 ) -> str:
     """
-    Render a high-readability dark slate trading desk dashboard with
-    semantic emerald green, crimson red, and cobalt blue indicators.
+    Render the color-coded dark slate desk terminal in Kenyan Time (EAT / UTC+3)
+    with upcoming news countdowns, live spot prices, PDH/PDL watch levels,
+    and conditional entry playbooks.
     """
     raw_ts = snapshot_payload.get("timestamp", datetime.now(timezone.utc).isoformat())
     try:
         parsed_ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if parsed_ts.tzinfo is None:
+            parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
         session_name = detect_active_session(parsed_ts)
-        formatted_ts = parsed_ts.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        eat_ts = parsed_ts.astimezone(EAT)
+        formatted_ts = eat_ts.strftime("%Y-%m-%d %H:%M:%S EAT")
     except ValueError:
         session_name = "ACTIVE"
         formatted_ts = html.escape(str(raw_ts))
 
     strongest = html.escape(str(snapshot_payload.get("strongest_currency", "N/A")))
     weakest = html.escape(str(snapshot_payload.get("weakest_currency", "N/A")))
+
+    # Upcoming News Banner (Kenyan Time EAT)
+    upcoming_list = upcoming_events or []
+    if upcoming_list:
+        event_pills: list[str] = []
+        for ev in upcoming_list[:3]:
+            imp_cls = "badge-bear" if ev.impact == "HIGH" else "badge-amber"
+            event_pills.append(
+                f"""
+                <div class="news-pill">
+                    <span class="badge {imp_cls}">{html.escape(ev.currency)} {html.escape(ev.impact)}</span>
+                    <span class="news-title">{html.escape(ev.title)}</span>
+                    <span class="news-time">{html.escape(ev.eat_time_str)} ({html.escape(ev.countdown_str)})</span>
+                </div>
+                """
+            )
+        news_banner_html = f"""
+        <div class="news-bar">
+            <div class="news-label">UPCOMING CATALYSTS (EAT):</div>
+            <div class="news-items">{''.join(event_pills)}</div>
+        </div>
+        """
+    else:
+        news_banner_html = """
+        <div class="news-bar">
+            <div class="news-label">UPCOMING CATALYSTS (EAT):</div>
+            <div class="news-items"><span class="meta">No High/Medium scheduled events pending in current window.</span></div>
+        </div>
+        """
 
     currencies: dict[str, Any] = snapshot_payload.get("currencies", {})
     sorted_ccys = sorted(
@@ -99,6 +146,7 @@ def render_dashboard_html(
         )
 
     instruments: dict[str, Any] = snapshot_payload.get("instruments", {})
+    pb_map = playbooks or {}
     ordered_symbols = [
         "EURUSD",
         "GBPUSD",
@@ -121,28 +169,37 @@ def render_dashboard_html(
         final_bias = html.escape(str(inst.get("final_bias", "NEUTRAL")))
         tier = html.escape(str(inst.get("conviction_tier", "LOW")))
         conv = float(inst.get("conviction", 0.0))
-        struct_bias = html.escape(str(inst.get("structural_bias", "NEUTRAL")))
-        shock_bias = html.escape(str(inst.get("intraday_shock_bias", "NEUTRAL")))
         alignment = html.escape(str(inst.get("alignment", "NEUTRAL")))
         driver = html.escape(str(inst.get("primary_driver", "")))
+
+        pb = pb_map.get(sym)
+        spot_html = (
+            f"<div class='mono bold price-val'>{html.escape(pb.price_formatted)}</div>"
+            f"<div class='zone-tag'>{html.escape(pb.price_zone)}</div>"
+            if pb
+            else "<span class='meta'>-</span>"
+        )
+        levels_html = html.escape(pb.watch_levels) if pb else "-"
+        playbook_html = html.escape(pb.playbook) if pb else driver
 
         row_cls = "row-high" if tier == "HIGH" and final_bias != "NEUTRAL" else ""
         bias_cls = _bias_badge_class(final_bias)
         align_cls = _alignment_badge_class(alignment)
-        struct_cls = "text-bull" if struct_bias == "BULLISH" else ("text-bear" if struct_bias == "BEARISH" else "text-neut")
-        shock_cls = "text-bull" if shock_bias == "BULLISH" else ("text-bear" if shock_bias == "BEARISH" else "text-neut")
         tier_cls = "text-blue bold" if tier == "HIGH" else ("text-amber" if tier == "MEDIUM" else "text-neut")
 
         table_rows.append(
             f"""
             <tr class="{row_cls}">
                 <td class="mono bold symbol-cell">{html.escape(sym)}</td>
+                <td>{spot_html}</td>
                 <td><span class="badge {bias_cls}">{final_bias}</span></td>
                 <td class="mono {tier_cls}">{tier} ({conv:.2f})</td>
-                <td class="mono {struct_cls}">{struct_bias}</td>
-                <td class="mono {shock_cls}">{shock_bias}</td>
                 <td><span class="badge {align_cls}">{alignment}</span></td>
-                <td class="driver">{driver}</td>
+                <td class="mono levels-cell">{levels_html}</td>
+                <td class="playbook-cell">
+                    <div class="playbook-text">{playbook_html}</div>
+                    <div class="driver-sub">MACRO: {driver}</div>
+                </td>
             </tr>
             """
         )
@@ -174,24 +231,26 @@ def render_dashboard_html(
             --blue-bg: rgba(56, 189, 248, 0.14);
             --blue-border: rgba(56, 189, 248, 0.45);
             --amber: #f59e0b;
+            --amber-bg: rgba(245, 158, 11, 0.14);
+            --amber-border: rgba(245, 158, 11, 0.45);
         }}
         * {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
             background: var(--bg);
             color: var(--text);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            padding: 24px;
+            padding: 22px;
             line-height: 1.5;
         }}
-        .container {{ max-width: 1240px; margin: 0 auto; }}
+        .container {{ max-width: 1360px; margin: 0 auto; }}
         header {{
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
             border-bottom: 1px solid var(--border);
-            padding-bottom: 18px;
-            margin-bottom: 24px;
+            padding-bottom: 16px;
+            margin-bottom: 16px;
             gap: 14px;
         }}
         .brand {{ display: flex; align-items: center; gap: 10px; }}
@@ -223,6 +282,43 @@ def render_dashboard_html(
             border-color: var(--blue-border);
             background: var(--blue-bg);
             color: var(--blue);
+            font-weight: 700;
+        }}
+        .news-bar {{
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-left: 3px solid var(--blue);
+            border-radius: 8px;
+            padding: 10px 14px;
+            margin-bottom: 22px;
+        }}
+        .news-label {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.74rem;
+            font-weight: 700;
+            color: var(--blue);
+            letter-spacing: 0.08em;
+        }}
+        .news-items {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}
+        .news-pill {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: #0f1623;
+            border: 1px solid var(--border);
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-size: 0.8rem;
+        }}
+        .news-title {{ color: #ffffff; font-weight: 600; }}
+        .news-time {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            color: var(--amber);
+            font-size: 0.75rem;
             font-weight: 700;
         }}
         .text-bull {{ color: var(--bull); }}
@@ -259,47 +355,48 @@ def render_dashboard_html(
         }}
         .grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
             gap: 14px;
-            margin-bottom: 28px;
+            margin-bottom: 26px;
         }}
         .card {{
             background: var(--surface);
             border: 1px solid var(--border);
             border-top: 3px solid var(--border);
             border-radius: 8px;
-            padding: 16px;
+            padding: 15px;
         }}
         .card-bull {{ border-top-color: var(--bull); }}
         .card-bear {{ border-top-color: var(--bear); }}
         .card-neut {{ border-top-color: #4b5563; }}
-        .card-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }}
-        .ccy-code {{ font-size: 1.2rem; font-weight: 800; letter-spacing: 0.06em; color: #ffffff; }}
+        .card-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }}
+        .ccy-code {{ font-size: 1.18rem; font-weight: 800; letter-spacing: 0.06em; color: #ffffff; }}
         .score {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 1.75rem;
+            font-size: 1.7rem;
             font-weight: 800;
-            margin-bottom: 10px;
+            margin-bottom: 8px;
         }}
         .meta {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 0.76rem;
+            font-size: 0.75rem;
             color: var(--muted);
             margin-top: 2px;
         }}
         .meta-val {{ color: var(--text); }}
         .badge {{
             display: inline-block;
-            padding: 3px 9px;
+            padding: 3px 8px;
             border-radius: 5px;
-            font-size: 0.72rem;
+            font-size: 0.71rem;
             font-weight: 700;
-            letter-spacing: 0.06em;
+            letter-spacing: 0.05em;
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }}
         .badge-bull {{ background: var(--bull-bg); color: var(--bull); border: 1px solid var(--bull-border); }}
         .badge-bear {{ background: var(--bear-bg); color: var(--bear); border: 1px solid var(--bear-border); }}
         .badge-blue {{ background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-border); }}
+        .badge-amber {{ background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber-border); }}
         .badge-neut {{ background: #1f2937; color: var(--muted); border: 1px solid #374151; }}
         .table-wrap {{
             border: 1px solid var(--border);
@@ -307,25 +404,36 @@ def render_dashboard_html(
             background: var(--surface);
             overflow-x: auto;
         }}
-        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.88rem; }}
+        table {{ width: 100%; border-collapse: collapse; text-align: left; font-size: 0.86rem; }}
         th {{
-            padding: 13px 15px;
+            padding: 12px 13px;
             background: #0f1623;
             border-bottom: 1px solid var(--border);
-            font-size: 0.74rem;
-            letter-spacing: 0.09em;
+            font-size: 0.72rem;
+            letter-spacing: 0.08em;
             color: var(--muted);
             font-weight: 700;
+            white-space: nowrap;
         }}
-        td {{ padding: 13px 15px; border-bottom: 1px solid var(--border); }}
+        td {{ padding: 12px 13px; border-bottom: 1px solid var(--border); vertical-align: middle; }}
         tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
-        tr.row-high {{ background: rgba(56, 189, 248, 0.04); }}
-        .symbol-cell {{ color: #ffffff; font-size: 0.92rem; }}
+        tr.row-high {{ background: rgba(56, 189, 248, 0.045); }}
+        .symbol-cell {{ color: #ffffff; font-size: 0.92rem; white-space: nowrap; }}
+        .price-val {{ color: #ffffff; font-size: 0.9rem; }}
+        .zone-tag {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.67rem;
+            color: var(--blue);
+            margin-top: 2px;
+        }}
+        .levels-cell {{ color: #e5e7eb; font-size: 0.78rem; white-space: nowrap; }}
+        .playbook-cell {{ max-width: 440px; }}
+        .playbook-text {{ color: #f3f4f6; font-size: 0.83rem; font-weight: 500; }}
+        .driver-sub {{ color: var(--muted); font-size: 0.75rem; margin-top: 3px; }}
         .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
         .bold {{ font-weight: 700; }}
-        .driver {{ color: #d1d5db; font-size: 0.84rem; }}
         footer {{
-            margin-top: 20px;
+            margin-top: 18px;
             display: flex;
             flex-wrap: wrap;
             justify-content: space-between;
@@ -344,7 +452,7 @@ def render_dashboard_html(
                     <span class="live-dot"></span>
                     <h1>NIFDA AI // DESK INTELLIGENCE</h1>
                 </div>
-                <div class="subtitle">DETERMINISTIC MACRO &amp; CROSS-ASSET FUNDAMENTAL ENGINE</div>
+                <div class="subtitle">MACRO BIAS, LIQUIDITY LEVELS &amp; ENTRY CONFLUENCE ENGINE</div>
             </div>
             <div class="status-bar">
                 <span class="pill pill-session">SESSION: {html.escape(session_name)}</span>
@@ -357,23 +465,25 @@ def render_dashboard_html(
             </div>
         </header>
 
+        {news_banner_html}
+
         <div class="section-title">01 // CURRENCY RELATIVE STRENGTH RANKING</div>
         <div class="grid">
             {''.join(currency_cards)}
         </div>
 
-        <div class="section-title">02 // FX &amp; CROSS-ASSET CONVICTION MATRIX</div>
+        <div class="section-title">02 // FX &amp; CROSS-ASSET LIQUIDITY PLAYBOOK MATRIX</div>
         <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
                         <th>SYMBOL</th>
-                        <th>FINAL BIAS</th>
+                        <th>CURRENT PRICE</th>
+                        <th>BIAS</th>
                         <th>CONVICTION</th>
-                        <th>STRUCTURAL</th>
-                        <th>SHOCK</th>
                         <th>ALIGNMENT</th>
-                        <th>PRIMARY FUNDAMENTAL DRIVER</th>
+                        <th>WATCH LEVELS</th>
+                        <th>WAIT &amp; ENTRY PLAYBOOK</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -384,7 +494,7 @@ def render_dashboard_html(
 
         <footer>
             <span>UPDATED: <strong class="text-blue">{formatted_ts}</strong></span>
-            <span>AUTO-REFRESH: {auto_refresh_seconds}S // NO EXECUTION SIGNALS</span>
+            <span>AUTO-REFRESH: {auto_refresh_seconds}S // KENYAN TIME (EAT, UTC+3)</span>
         </footer>
     </div>
     <script>
@@ -414,8 +524,8 @@ def create_dashboard_server(
 ) -> ThreadingHTTPServer:
     """
     Create a threaded HTTP server exposing:
-      - GET /             -> Color-coded dark slate HTML desk dashboard
-      - GET /api/snapshot -> Current persisted NIFDA snapshot JSON
+      - GET /             -> Color-coded dark slate HTML desk dashboard (EAT)
+      - GET /api/snapshot -> Current snapshot + playbooks + upcoming events JSON
       - GET /api/refresh  -> Run a fresh poll cycle and return JSON summary
     """
 
@@ -425,11 +535,15 @@ def create_dashboard_server(
             path = parsed.path
 
             if path == "/":
-                payload = load_or_initialize_snapshot(
+                payload, upcoming, playbooks = load_or_initialize_desk_state(
                     state_dir=state_dir,
                     use_live_feeds=use_live_feeds,
                 )
-                body = render_dashboard_html(payload).encode("utf-8")
+                body = render_dashboard_html(
+                    payload,
+                    upcoming_events=upcoming,
+                    playbooks=playbooks,
+                ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -438,11 +552,14 @@ def create_dashboard_server(
                 return
 
             if path == "/api/snapshot":
-                payload = load_or_initialize_snapshot(
+                payload, upcoming, playbooks = load_or_initialize_desk_state(
                     state_dir=state_dir,
                     use_live_feeds=use_live_feeds,
                 )
-                body = json.dumps(payload, indent=2).encode("utf-8")
+                combined = dict(payload)
+                combined["upcoming_events_eat"] = [e.to_dict() for e in upcoming]
+                combined["market_playbooks"] = {s: p.to_dict() for s, p in playbooks.items()}
+                body = json.dumps(combined, indent=2).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))

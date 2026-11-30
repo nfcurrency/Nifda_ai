@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+import html
 import json
 from pathlib import Path
 import re
@@ -12,6 +14,7 @@ from intelligence.macro_context import MacroContext
 from intelligence.release import ReleaseResult
 
 
+EAT = timezone(timedelta(hours=3), name="EAT")
 PUBLIC_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
 CENTRAL_BANK_RSS_FEEDS: dict[str, str] = {
@@ -52,6 +55,51 @@ CURRENCY_EVENT_MAP: dict[tuple[str, str], str] = {
     ("JPY", "unemployment rate"): "JPY_UNRATE",
     ("JPY", "boj policy rate"): "BOJ_RATE",
 }
+
+
+@dataclass(frozen=True)
+class UpcomingEvent:
+    """
+    Scheduled upcoming macroeconomic release formatted in Kenyan Time (EAT).
+    """
+
+    currency: str
+    title: str
+    impact: str
+    timestamp_utc: str
+    eat_time_str: str
+    countdown_str: str
+    forecast: str
+    previous: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "UpcomingEvent":
+        return cls(
+            currency=str(data.get("currency", "")),
+            title=str(data.get("title", "")),
+            impact=str(data.get("impact", "HIGH")).upper(),
+            timestamp_utc=str(data.get("timestamp_utc", "")),
+            eat_time_str=str(data.get("eat_time_str", "")),
+            countdown_str=str(data.get("countdown_str", "")),
+            forecast=str(data.get("forecast", "-")),
+            previous=str(data.get("previous", "-")),
+        )
+
+
+def format_countdown(delta: timedelta) -> str:
+    total_minutes = int(delta.total_seconds() // 60)
+    if total_minutes <= 0:
+        return "DUE NOW"
+    days, rem_mins = divmod(total_minutes, 1440)
+    hours, mins = divmod(rem_mins, 60)
+    if days > 0:
+        return f"in {days}d {hours}h"
+    if hours > 0:
+        return f"in {hours}h {mins}m"
+    return f"in {mins}m"
 
 
 def parse_numeric_value(raw: Any) -> float | None:
@@ -100,6 +148,31 @@ class SeenEventTracker:
         )
 
 
+class UpcomingEventsStore:
+    """
+    Persists upcoming scheduled high/medium impact macro events for the dashboard.
+    """
+
+    def __init__(self, state_dir: str = ".nifda_state"):
+        self.state_dir = Path(state_dir)
+        self.events_file = self.state_dir / "upcoming_events.json"
+
+    def save(self, events: list[UpcomingEvent]) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.events_file.write_text(
+            json.dumps([e.to_dict() for e in events], indent=2),
+            encoding="utf-8",
+        )
+
+    def load(self) -> list[UpcomingEvent]:
+        if not self.events_file.exists():
+            return []
+        raw = json.loads(self.events_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+        return [UpcomingEvent.from_dict(item) for item in raw]
+
+
 class LivePublicCalendarAdapter:
     """
     Fetches and normalizes live weekly economic calendar releases across
@@ -115,6 +188,7 @@ class LivePublicCalendarAdapter:
         self.feed_url = feed_url
         self.normalizer = normalizer or FeedNormalizer()
         self.timeout_seconds = timeout_seconds
+        self.last_raw_entries: list[dict[str, Any]] = []
 
     def fetch_raw_entries(self) -> list[dict[str, Any]]:
         req = Request(self.feed_url, headers={"User-Agent": "NIFDA-AI/2.0"})
@@ -131,6 +205,62 @@ class LivePublicCalendarAdapter:
             if mapped_ccy == ccy and keyword in lower_title:
                 return indicator_id
         return None
+
+    def extract_upcoming_events(
+        self,
+        entries: list[dict[str, Any]],
+        reference_time: datetime | None = None,
+        limit: int = 5,
+    ) -> list[UpcomingEvent]:
+        """
+        Filter upcoming scheduled High/Medium impact events (where actual is
+        still blank) and format timestamps and countdowns in Kenyan Time (EAT).
+        """
+        now = reference_time or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        candidates: list[tuple[int, datetime, UpcomingEvent]] = []
+        for entry in entries:
+            if parse_numeric_value(entry.get("actual")) is not None:
+                continue
+
+            ccy = str(entry.get("country") or entry.get("currency") or "").upper().strip()
+            if ccy not in {"USD", "EUR", "GBP", "JPY"}:
+                continue
+
+            impact = str(entry.get("impact") or "").upper().strip()
+            if impact not in {"HIGH", "MEDIUM"}:
+                continue
+
+            raw_date = str(entry.get("date") or entry.get("timestamp") or "").strip()
+            if not raw_date:
+                continue
+
+            event_ts = self._parse_timestamp(raw_date)
+            if event_ts < now - timedelta(minutes=5):
+                continue
+
+            eat_dt = event_ts.astimezone(EAT)
+            title = str(entry.get("title") or entry.get("event_name") or "Macro Release").strip()
+            forecast = str(entry.get("forecast") or "-").strip() or "-"
+            previous = str(entry.get("previous") or "-").strip() or "-"
+
+            upcoming = UpcomingEvent(
+                currency=ccy,
+                title=title,
+                impact=impact,
+                timestamp_utc=event_ts.isoformat(),
+                eat_time_str=eat_dt.strftime("%a %H:%M EAT"),
+                countdown_str=format_countdown(event_ts - now),
+                forecast=forecast,
+                previous=previous,
+            )
+            priority = 0 if impact == "HIGH" else 1
+            candidates.append((priority, event_ts, upcoming))
+
+        candidates.sort(key=lambda item: (item[1], item[0]))
+        return [item[2] for item in candidates[:limit]]
 
     def ingest_entries(
         self,
@@ -188,6 +318,7 @@ class LivePublicCalendarAdapter:
         seen_ids: set[str] | None = None,
     ) -> tuple[MacroContext, list[ReleaseResult], set[str]]:
         entries = self.fetch_raw_entries()
+        self.last_raw_entries = entries
         return self.ingest_entries(entries, context=context, seen_ids=seen_ids)
 
     @staticmethod
@@ -203,8 +334,8 @@ class LivePublicCalendarAdapter:
 
 class CentralBankRSSAdapter:
     """
-    Parses official central bank RSS/XML feeds (FED, ECB, BOE, BOJ) and converts
-    new monetary policy headlines/summaries into ReleaseResult signals.
+    Parses official central bank RSS/RDF/XML feeds (FED, ECB, BOE, BOJ) and
+    converts new monetary policy headlines/summaries into ReleaseResult signals.
     """
 
     def __init__(
@@ -220,6 +351,50 @@ class CentralBankRSSAdapter:
         with urlopen(req, timeout=self.timeout_seconds) as resp:
             return resp.read().decode("utf-8", errors="replace")
 
+    @staticmethod
+    def _extract_feed_items(xml_content: str) -> list[tuple[str, str, str]]:
+        """
+        Extract (title, description, guid) tuples from standard RSS 2.0,
+        namespaced RDF/RSS 1.0 (e.g., ECB), or slightly malformed HTML/XML feeds.
+        """
+        extracted: list[tuple[str, str, str]] = []
+        try:
+            root = ET.fromstring(xml_content)
+            for item in root.iter():
+                if not item.tag.endswith("item"):
+                    continue
+                title = ""
+                description = ""
+                guid = ""
+                link = ""
+                for child in item:
+                    text = (child.text or "").strip()
+                    if child.tag.endswith("title"):
+                        title = text
+                    elif child.tag.endswith("description") or child.tag.endswith("summary"):
+                        description = text
+                    elif child.tag.endswith("guid") or child.tag.endswith("id"):
+                        guid = text
+                    elif child.tag.endswith("link"):
+                        link = text or child.attrib.get("href", "").strip()
+                resolved_guid = guid or link or title
+                if resolved_guid:
+                    extracted.append((html.unescape(title), html.unescape(description), resolved_guid))
+            return extracted
+        except ET.ParseError:
+            # Regex fallback for feeds with unescaped HTML entities (common in ECB press feeds)
+            blocks = re.findall(r"<item\b[^>]*>(.*?)</item>", xml_content, flags=re.DOTALL | re.IGNORECASE)
+            for block in blocks:
+                title_m = re.search(r"<title[^>]*>(.*?)</title>", block, flags=re.DOTALL | re.IGNORECASE)
+                desc_m = re.search(r"<description[^>]*>(.*?)</description>", block, flags=re.DOTALL | re.IGNORECASE)
+                guid_m = re.search(r"<(?:guid|link)[^>]*>(.*?)</(?:guid|link)>", block, flags=re.DOTALL | re.IGNORECASE)
+                title = html.unescape(re.sub(r"<[^>]+>", "", title_m.group(1)).strip()) if title_m else ""
+                description = html.unescape(re.sub(r"<[^>]+>", "", desc_m.group(1)).strip()) if desc_m else ""
+                guid = (guid_m.group(1).strip() if guid_m else "") or title
+                if guid:
+                    extracted.append((title, description, guid))
+            return extracted
+
     def ingest_xml(
         self,
         bank: str,
@@ -232,14 +407,7 @@ class CentralBankRSSAdapter:
         results: list[ReleaseResult] = []
         bank_code = bank.upper().strip()
 
-        root = ET.fromstring(xml_content)
-        for item in root.findall(".//item"):
-            title = (item.findtext("title") or "").strip()
-            description = (item.findtext("description") or "").strip()
-            guid = (item.findtext("guid") or item.findtext("link") or title).strip()
-            if not guid:
-                continue
-
+        for title, description, guid in self._extract_feed_items(xml_content):
             uid = f"RSS::{bank_code}::{guid}"
             if uid in tracked:
                 continue

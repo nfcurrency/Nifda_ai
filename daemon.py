@@ -11,8 +11,11 @@ from ingestion.live_feeds import (
     CentralBankRSSAdapter,
     LivePublicCalendarAdapter,
     SeenEventTracker,
+    UpcomingEventsStore,
 )
 from intelligence.audit_journal import AuditJournal
+from intelligence.market_levels import MarketLevelsEngine, MarketLevelsStore
+from intelligence.notion_sync import NotionJournalSync
 from intelligence.persistence import BiasChangeEvent, SnapshotStore
 from intelligence.synthesis import NIFDASynthesisSnapshot, SynthesisEngine
 
@@ -33,6 +36,7 @@ class PollCycleResult:
     changes: list[BiasChangeEvent]
     session_briefing_sent: bool
     alert_sent: bool
+    notion_synced_count: int
     snapshot: NIFDASynthesisSnapshot
     briefing_text: str
 
@@ -66,11 +70,13 @@ def run_poll_cycle(
     rss_adapter: CentralBankRSSAdapter | None = None,
     fred_adapter: FREDAdapter | None = None,
     notifier: BriefingAndAlertEngine | None = None,
+    levels_engine: MarketLevelsEngine | None = None,
+    notion_sync: NotionJournalSync | None = None,
     reference_time: datetime | None = None,
 ) -> PollCycleResult:
     """
-    Execute one deterministic polling, ingestion, synthesis, persistence,
-    audit journaling, and alert evaluation cycle.
+    Execute one deterministic polling, ingestion, synthesis, liquidity-playbook,
+    persistence, audit journaling, Notion sync, and alert evaluation cycle.
     """
     now = reference_time or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -79,6 +85,8 @@ def run_poll_cycle(
     session = detect_active_session(now)
     store = SnapshotStore(state_dir=state_dir)
     tracker = SeenEventTracker(state_dir=state_dir)
+    upcoming_store = UpcomingEventsStore(state_dir=state_dir)
+    levels_store = MarketLevelsStore(state_dir=state_dir)
     journal = AuditJournal(state_dir=state_dir)
 
     context = store.load_context()
@@ -90,10 +98,19 @@ def run_poll_cycle(
     rss = rss_adapter or CentralBankRSSAdapter()
     fred = fred_adapter or FREDAdapter()
     alert_engine = notifier or BriefingAndAlertEngine()
+    mkt_levels = levels_engine or MarketLevelsEngine(enable_live_quotes=use_live_feeds)
+    notion = notion_sync or NotionJournalSync()
 
     if use_live_feeds:
         try:
             context, _, seen_ids = cal.poll_live(context=context, seen_ids=seen_ids)
+            if cal.last_raw_entries:
+                upcoming_events = cal.extract_upcoming_events(
+                    cal.last_raw_entries,
+                    reference_time=now,
+                    limit=4,
+                )
+                upcoming_store.save(upcoming_events)
         except Exception as exc:
             feed_errors.append(f"CALENDAR_ERROR: {exc}")
 
@@ -126,11 +143,20 @@ def run_poll_cycle(
     new_releases_count = context.release_count() - before_count
 
     snapshot = SynthesisEngine().build(context, reference_time=now)
+    playbooks = mkt_levels.build_all(snapshot)
+    levels_store.save(playbooks)
+
     store.save_context(context)
     changes = store.save_snapshot(snapshot)
 
     journal.record_cycle(snapshot=snapshot, changes=changes, session=session)
     journal.export_snapshot_csv(snapshot=snapshot, session=session)
+    notion_synced_count = notion.sync_changes(
+        snapshot=snapshot,
+        changes=changes,
+        session=session,
+        playbooks=playbooks,
+    )
 
     briefing_text = alert_engine.format_briefing(
         snapshot,
@@ -163,6 +189,7 @@ def run_poll_cycle(
         changes=changes,
         session_briefing_sent=session_briefing_sent,
         alert_sent=alert_sent,
+        notion_synced_count=notion_synced_count,
         snapshot=snapshot,
         briefing_text=briefing_text,
     )
@@ -199,6 +226,7 @@ def run_daemon(
             f"Cycle #{cycle} | Session={result.session} | "
             f"NewReleases={result.new_releases_count} | "
             f"Changes={len(result.changes)} | "
+            f"NotionSynced={result.notion_synced_count} | "
             f"Errors={len(result.feed_errors)}"
         )
         if result.session_briefing_sent or result.changes:
