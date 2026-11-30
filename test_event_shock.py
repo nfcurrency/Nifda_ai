@@ -71,12 +71,18 @@ def main():
     assert usd_expired.reconciliation == "NO_ACTIVE_SHOCK"
 
     # 4. Counter-trend shock detection:
-    # Structural EUR is BULLISH (strong GDP 24h ago), but fresh EUR CPI misses badly 10m ago
+    # Structural EUR is BULLISH (strong GDP + ECB hike 12h ago), fresh EUR CPI misses 10m ago
     eur_context = MacroContext()
     eur_context.add_release(
         analyzer.analyze(
-            make_event("Eurozone GDP", "Growth", "Eurostat", now - timedelta(hours=24), 0.8, 0.2),
+            make_event("Eurozone GDP", "Growth", "Eurostat", now - timedelta(hours=12), 0.8, 0.2),
             "EUR_GDP",
+        )
+    )
+    eur_context.add_release(
+        analyzer.analyze(
+            make_event("ECB Main Refinancing Rate", "Monetary Policy", "ECB", now - timedelta(hours=12), 4.25, 4.00),
+            "ECB_RATE",
         )
     )
     eur_context.add_release(
