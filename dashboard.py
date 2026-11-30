@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import threading
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -13,11 +15,13 @@ from intelligence.market_levels import (
     MarketLevelsStore,
     detect_active_eat_killzone,
     format_price,
+    summarize_feed_health,
 )
 from intelligence.persistence import SnapshotStore
 
 
 EAT = timezone(timedelta(hours=3), name="EAT")
+STATE_LOCK = threading.Lock()
 
 
 def load_or_initialize_desk_state(
@@ -26,23 +30,24 @@ def load_or_initialize_desk_state(
 ) -> tuple[dict[str, Any], list[UpcomingEvent], dict[str, InstrumentPlaybook]]:
     """
     Load the latest snapshot, upcoming EAT news events, and live price/liquidity
-    entry playbooks, initializing or upgrading cached state if needed.
+    entry playbooks under a thread lock, initializing or upgrading cached state if needed.
     """
-    store = SnapshotStore(state_dir=state_dir)
-    upcoming_store = UpcomingEventsStore(state_dir=state_dir)
-    levels_store = MarketLevelsStore(state_dir=state_dir)
+    with STATE_LOCK:
+        store = SnapshotStore(state_dir=state_dir)
+        upcoming_store = UpcomingEventsStore(state_dir=state_dir)
+        levels_store = MarketLevelsStore(state_dir=state_dir)
 
-    payload = store.load_previous_snapshot_dict()
-    playbooks = levels_store.load()
-    needs_upgrade = not playbooks or any(pb.adr_5d <= 0 for pb in playbooks.values())
-
-    if payload is None or needs_upgrade:
-        run_poll_cycle(state_dir=state_dir, use_live_feeds=use_live_feeds)
-        payload = store.load_previous_snapshot_dict() or {}
+        payload = store.load_previous_snapshot_dict()
         playbooks = levels_store.load()
+        needs_upgrade = not playbooks or any(pb.adr_5d <= 0 for pb in playbooks.values())
 
-    upcoming = upcoming_store.load()
-    return payload, upcoming, playbooks
+        if payload is None or needs_upgrade:
+            run_poll_cycle(state_dir=state_dir, use_live_feeds=use_live_feeds)
+            payload = store.load_previous_snapshot_dict() or {}
+            playbooks = levels_store.load()
+
+        upcoming = upcoming_store.load()
+        return payload, upcoming, playbooks
 
 
 def _bias_badge_class(bias: str) -> str:
@@ -60,6 +65,8 @@ def _setup_badge_class(status: str) -> str:
         return "badge-bull"
     if upper == "READY / WAIT":
         return "badge-blue"
+    if upper == "NEWS LOCKOUT":
+        return "badge-amber"
     if upper in {"PLAYED OUT", "CONFLICTED"}:
         return "badge-bear"
     return "badge-neut"
@@ -98,6 +105,9 @@ def _render_liquidity_stack(pb: InstrumentPlaybook) -> str:
         eqh_txt = format_price(pb.symbol, pb.eqh) if pb.eqh is not None else "-"
         eql_txt = format_price(pb.symbol, pb.eql) if pb.eql is not None else "-"
         lines.append(f"<div><span class='lvl-tag'>EQUAL</span> EQH {eqh_txt} / EQL {eql_txt}</div>")
+    if pb.h1_bearish_fvg or pb.h1_bullish_fvg:
+        fvg_txt = pb.h1_bearish_fvg or pb.h1_bullish_fvg or "-"
+        lines.append(f"<div><span class='lvl-tag'>H1 FVG</span> {html.escape(fvg_txt)}</div>")
 
     return "".join(lines)
 
@@ -110,16 +120,16 @@ def _render_desk_guide_section() -> str:
                 <div class="guide-header">HOW TO USE THIS DESK (4-STEP ROUTINE)</div>
                 <ol class="guide-list">
                     <li>
-                        <strong>Filter News Catalysts (EAT):</strong> Check the top <em>Upcoming Catalysts</em> bar first. Never enter a trade right before a High-Impact release on your pair.
+                        <strong>Check Feed &amp; News Lockout:</strong> Verify the header says <span class="text-bull">DATA: MT5 LIVE</span> or <span class="text-bull">YAHOO LIVE</span>. If a row shows <span class="text-amber">NEWS LOCKOUT</span>, a High-Impact release is within 30 minutes—freeze new entries.
                     </li>
                     <li>
                         <strong>Pair Strongest vs. Weakest:</strong> Match the strongest green currency (<span class="text-bull">+7.50 to +15.00+</span>) against the weakest red currency (<span class="text-bear">-7.50 to -15.00+</span>) and focus only on <span class="text-blue">HIGH</span> conviction rows.
                     </li>
                     <li>
-                        <strong>Check Fuel (% ADR) &amp; Status:</strong> Only trade <span class="text-blue">READY / WAIT</span> or <span class="text-bull">SWEPT &amp; ACTIVE</span> rows under <strong>85% ADR</strong>. If marked <span class="text-bear">PLAYED OUT</span>, the daily move is spent—do not chase.
+                        <strong>Verify Fuel (% ADR) &amp; Wick Sweeps:</strong> Only trade <span class="text-blue">READY / WAIT</span> or <span class="text-bull">SWEPT &amp; ACTIVE</span> rows under <strong>85% ADR</strong>. If marked <span class="text-bear">PLAYED OUT</span>, daily range is spent—do not chase.
                     </li>
                     <li>
-                        <strong>Execute in Your EAT Windows:</strong> During <strong>Asia (02:00–08:30)</strong>, <strong>FF (09:50–10:50)</strong>, <strong>London (11:00–12:30)</strong>, or <strong>NY (17:00–18:00 EAT)</strong>, wait for a liquidity sweep into a <strong>&gt;1H POI (OB/FVG)</strong> + <strong>M15 shift</strong>.
+                        <strong>Execute in Your EAT Windows:</strong> During <strong>Asia (02:00–08:30)</strong>, <strong>FF (09:50–10:50)</strong>, <strong>London (11:00–12:30)</strong>, or <strong>NY (17:00–18:00 EAT)</strong>, wait for a wick-rejection sweep into your <strong>H1 FVG / &gt;1H POI</strong> + <strong>M15 shift</strong>.
                     </li>
                 </ol>
             </div>
@@ -158,13 +168,13 @@ def _render_desk_guide_section() -> str:
                         <strong>ADR (% Used):</strong> Average Daily Range (5-day fuel tank). <span class="guide-note">Under 65% = fresh room to run; ≥ 85% at extremes = exhausted.</span>
                     </li>
                     <li>
-                        <strong class="text-blue">CONFIRMED vs. CONFLICTED:</strong> <em>Confirmed</em> means multi-week macro and today's news agree. <em>Conflicted</em> means they clash—stay flat.
+                        <strong class="text-blue">H1 FVG &amp; Wick Sweeps:</strong> Detects unmitigated 3-candle 1-hour Fair Value Gaps and verifies candle wicks closed back inside swept levels (filtering out displacement breakouts).
                     </li>
                     <li>
-                        <strong class="text-blue">READY / WAIT:</strong> Resting liquidity (PDH/PDL, PWH/PWL, PMH/PML, Session H/L, EQH/EQL) is untouched—wait for the sweep + &gt;1H POI tap.
+                        <strong class="text-bull">SWEPT &amp; ACTIVE:</strong> Price wicked past a key liquidity pool and closed back inside—look for your H1 FVG / &gt;1H POI tap + M15 entry trigger.
                     </li>
                     <li>
-                        <strong class="text-bull">SWEPT &amp; ACTIVE:</strong> Price already wicked past a key liquidity pool today—look for your &gt;1H POI + M15 entry trigger.
+                        <strong class="text-amber">NEWS LOCKOUT:</strong> High-impact release within 30 minutes—protect prop account drawdown.
                     </li>
                     <li>
                         <strong class="text-bear">PLAYED OUT:</strong> ≥ 85% ADR already used near daily highs/lows—wait for the next session reset.
@@ -183,9 +193,8 @@ def render_dashboard_html(
 ) -> str:
     """
     Render the color-coded dark slate desk terminal in Kenyan Time (EAT / UTC+3)
-    with upcoming news countdowns, ADR exhaustion gauges, multi-timeframe
-    liquidity levels (using exact EAT session windows), >1H POI playbooks,
-    and an on-screen desk key & macro glossary.
+    with live data health indicator, pre-news lockouts, unmitigated H1 FVGs,
+    wick-rejection sweeps, and an on-screen desk key & macro glossary.
     """
     raw_ts = snapshot_payload.get("timestamp", datetime.now(timezone.utc).isoformat())
     try:
@@ -198,6 +207,14 @@ def render_dashboard_html(
     except ValueError:
         in_killzone, killzone_text = False, "OFF-WINDOW"
         formatted_ts = html.escape(str(raw_ts))
+
+    pb_map = playbooks or {}
+    feed_label, feed_tone = summarize_feed_health(pb_map)
+    feed_pill_cls = (
+        "pill pill-active-kz"
+        if feed_tone == "bull"
+        else ("pill pill-warn" if feed_tone == "bear" else "pill")
+    )
 
     session_pill_cls = "pill pill-active-kz" if in_killzone else "pill pill-session"
     strongest = html.escape(str(snapshot_payload.get("strongest_currency", "N/A")))
@@ -264,7 +281,6 @@ def render_dashboard_html(
         )
 
     instruments: dict[str, Any] = snapshot_payload.get("instruments", {})
-    pb_map = playbooks or {}
     ordered_symbols = [
         "EURUSD",
         "GBPUSD",
@@ -312,7 +328,7 @@ def render_dashboard_html(
             )
             row_cls = (
                 "row-played-out"
-                if pb.setup_status == "PLAYED OUT"
+                if pb.setup_status in {"PLAYED OUT", "NEWS LOCKOUT"}
                 else ("row-high" if tier == "HIGH" and final_bias != "NEUTRAL" else "")
             )
         else:
@@ -423,6 +439,12 @@ def render_dashboard_html(
             border-color: var(--bull-border);
             background: var(--bull-bg);
             color: var(--bull);
+            font-weight: 700;
+        }}
+        .pill-warn {{
+            border-color: var(--bear-border);
+            background: var(--bear-bg);
+            color: var(--bear);
             font-weight: 700;
         }}
         .news-bar {{
@@ -552,7 +574,7 @@ def render_dashboard_html(
         td {{ padding: 13px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }}
         tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
         tr.row-high {{ background: rgba(56, 189, 248, 0.045); }}
-        tr.row-played-out {{ opacity: 0.65; background: rgba(239, 68, 68, 0.03); }}
+        tr.row-played-out {{ opacity: 0.68; background: rgba(239, 68, 68, 0.03); }}
         .symbol-cell {{ color: #ffffff; font-size: 0.94rem; white-space: nowrap; }}
         .price-val {{ color: #ffffff; font-size: 0.92rem; }}
         .zone-tag {{
@@ -570,7 +592,7 @@ def render_dashboard_html(
         .levels-cell {{ color: #e5e7eb; font-size: 0.75rem; white-space: nowrap; line-height: 1.55; }}
         .lvl-tag {{
             display: inline-block;
-            width: 44px;
+            width: 48px;
             color: var(--blue);
             font-weight: 700;
         }}
@@ -643,9 +665,10 @@ def render_dashboard_html(
                     <span class="live-dot"></span>
                     <h1>NIFDA AI // DESK INTELLIGENCE</h1>
                 </div>
-                <div class="subtitle">MACRO BIAS, LIQUIDITY SWEEPS, ADR EXHAUSTION &amp; &gt;1H POI PLAYBOOKS</div>
+                <div class="subtitle">MACRO BIAS, WICK SWEEPS, H1 FVGs, ADR EXHAUSTION &amp; PRE-NEWS LOCKOUTS</div>
             </div>
             <div class="status-bar">
+                <span class="{feed_pill_cls}">{html.escape(feed_label)}</span>
                 <span class="{session_pill_cls}">{html.escape(killzone_text)}</span>
                 <span class="pill">
                     STRONGEST: <strong class="text-bull">{strongest}</strong> &nbsp;|&nbsp;
@@ -671,7 +694,7 @@ def render_dashboard_html(
                         <th>SPOT &amp; ADR</th>
                         <th>BIAS</th>
                         <th>CONVICTION</th>
-                        <th>LIQUIDITY POOLS (D / W / M / SESS / EQ)</th>
+                        <th>LIQUIDITY POOLS (D / W / M / SESS / EQ / FVG)</th>
                         <th>WAIT &amp; ENTRY PLAYBOOK (&gt;1H POI + M15)</th>
                     </tr>
                 </thead>
@@ -707,18 +730,53 @@ def render_dashboard_html(
 """
 
 
+def _start_background_poller(
+    state_dir: str,
+    use_live_feeds: bool,
+    interval_seconds: int,
+    enable_alerts: bool,
+) -> threading.Thread:
+    def _loop() -> None:
+        while True:
+            try:
+                with STATE_LOCK:
+                    run_poll_cycle(
+                        state_dir=state_dir,
+                        use_live_feeds=use_live_feeds,
+                        send_alerts=enable_alerts,
+                    )
+            except Exception as exc:
+                print(f"[NIFDA Poller] Cycle warning: {exc}")
+            time.sleep(max(interval_seconds, 15))
+
+    t = threading.Thread(target=_loop, name="NIFDABackgroundPoller", daemon=True)
+    t.start()
+    return t
+
+
 def create_dashboard_server(
     host: str = "127.0.0.1",
     port: int = 8050,
     state_dir: str = ".nifda_state",
     use_live_feeds: bool = False,
+    enable_background_poller: bool = False,
+    poll_interval_seconds: int = 300,
+    enable_alerts: bool = False,
 ) -> ThreadingHTTPServer:
     """
-    Create a threaded HTTP server exposing:
+    Create a unified threaded HTTP server exposing:
       - GET /             -> Color-coded dark slate HTML desk dashboard (EAT)
       - GET /api/snapshot -> Current snapshot + playbooks + upcoming events JSON
-      - GET /api/refresh  -> Run a fresh poll cycle and return JSON summary
+      - GET /api/refresh  -> Thread-safe fresh poll cycle
+    Optionally runs the background poller + Telegram alert daemon inside the same process.
     """
+    if enable_background_poller:
+        _start_background_poller(
+            state_dir=state_dir,
+            use_live_feeds=use_live_feeds,
+            interval_seconds=poll_interval_seconds,
+            enable_alerts=enable_alerts,
+        )
 
     class NIFDADashboardHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -759,10 +817,12 @@ def create_dashboard_server(
                 return
 
             if path == "/api/refresh":
-                result = run_poll_cycle(
-                    state_dir=state_dir,
-                    use_live_feeds=use_live_feeds,
-                )
+                with STATE_LOCK:
+                    result = run_poll_cycle(
+                        state_dir=state_dir,
+                        use_live_feeds=use_live_feeds,
+                        send_alerts=enable_alerts,
+                    )
                 response_data = {
                     "status": "OK",
                     "timestamp": result.timestamp.isoformat(),
@@ -793,10 +853,12 @@ def create_dashboard_server(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="NIFDA AI Local Desk Dashboard Server")
+    parser = argparse.ArgumentParser(description="NIFDA AI Unified Desk Terminal & Poller")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8050, help="Bind port (default: 8050)")
-    parser.add_argument("--live", action="store_true", help="Enable live HTTP feeds on refresh")
+    parser.add_argument("--live", action="store_true", help="Enable live HTTP/MT5 feeds")
+    parser.add_argument("--alert", action="store_true", help="Enable Telegram & Notion alerts")
+    parser.add_argument("--interval", type=int, default=300, help="Background poll interval in seconds")
     parser.add_argument("--state-dir", type=str, default=".nifda_state", help="State directory")
     args = parser.parse_args()
 
@@ -805,12 +867,15 @@ def main() -> None:
         port=args.port,
         state_dir=args.state_dir,
         use_live_feeds=args.live,
+        enable_background_poller=True,
+        poll_interval_seconds=args.interval,
+        enable_alerts=args.alert,
     )
-    print(f"NIFDA AI Desk Dashboard live at http://{args.host}:{args.port}")
+    print(f"NIFDA AI Unified Desk live at http://{args.host}:{args.port} (Poller={args.interval}s, Alerts={args.alert})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down NIFDA AI Desk Dashboard.")
+        print("\nShutting down NIFDA AI Unified Desk.")
         server.server_close()
 
 

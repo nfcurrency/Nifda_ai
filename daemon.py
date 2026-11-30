@@ -14,6 +14,7 @@ from ingestion.live_feeds import (
     UpcomingEventsStore,
 )
 from intelligence.audit_journal import AuditJournal
+from alerts.killzone_telegram import maybe_send_killzone_telegram_briefing
 from intelligence.market_levels import MarketLevelsEngine, MarketLevelsStore
 from intelligence.notion_sync import NotionJournalSync
 from intelligence.persistence import BiasChangeEvent, SnapshotStore
@@ -172,6 +173,7 @@ def run_poll_cycle(
         seen_ids.add(session_marker)
         session_briefing_sent = True
         if send_alerts:
+        maybe_send_killzone_telegram_briefing(snapshot, playbooks, now, state_dir=state_dir)
             alert_engine.send_telegram(briefing_text)
 
     if changes and send_alerts:

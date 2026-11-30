@@ -1,11 +1,15 @@
-﻿from dataclasses import asdict, dataclass
+﻿from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 
-from intelligence.synthesis import NIFDASynthesisSnapshot
+try:
+    import MetaTrader5 as mt5  # Optional: active automatically when installed & MT5 is open
+except ImportError:
+    mt5 = None  # type: ignore[assignment]
 
 
 EAT = timezone(timedelta(hours=3), name="EAT")
@@ -27,6 +31,28 @@ YAHOO_TICKER_MAP: dict[str, str] = {
     "EURGBP": "EURGBP=X",
     "XAUUSD": "GC=F",
     "US_EQUITIES": "NQ=F",
+}
+
+MT5_SYMBOL_CANDIDATES: dict[str, list[str]] = {
+    "EURUSD": ["EURUSD"],
+    "GBPUSD": ["GBPUSD"],
+    "USDJPY": ["USDJPY"],
+    "EURJPY": ["EURJPY"],
+    "GBPJPY": ["GBPJPY"],
+    "EURGBP": ["EURGBP"],
+    "XAUUSD": ["XAUUSD", "GOLD"],
+    "US_EQUITIES": ["US100", "NAS100", "USTEC", "NDX"],
+}
+
+INSTRUMENT_CURRENCIES: dict[str, set[str]] = {
+    "EURUSD": {"EUR", "USD"},
+    "GBPUSD": {"GBP", "USD"},
+    "USDJPY": {"USD", "JPY"},
+    "EURJPY": {"EUR", "JPY"},
+    "GBPJPY": {"GBP", "JPY"},
+    "EURGBP": {"EUR", "GBP"},
+    "XAUUSD": {"USD"},
+    "US_EQUITIES": {"USD"},
 }
 
 EQ_TOLERANCE_MAP: dict[str, float] = {
@@ -59,6 +85,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 1.08690,
         "eqh": 1.09401,
         "eql": 1.08690,
+        "h1_bearish_fvg": "1.09340-1.09410",
+        "h1_bullish_fvg": None,
         "adr_5d": 0.00780,
         "today_high": 1.09401,
         "today_low": 1.08690,
@@ -81,6 +109,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 1.26650,
         "eqh": 1.27280,
         "eql": 1.26300,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 0.00950,
         "today_high": 1.27100,
         "today_low": 1.26600,
@@ -103,6 +133,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 149.900,
         "eqh": 150.850,
         "eql": 149.420,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 1.350,
         "today_high": 150.550,
         "today_low": 149.850,
@@ -125,6 +157,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 158.050,
         "eqh": 159.080,
         "eql": 157.600,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 1.420,
         "today_high": 158.750,
         "today_low": 158.000,
@@ -147,6 +181,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 190.200,
         "eqh": 191.400,
         "eql": 189.780,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 1.650,
         "today_high": 191.050,
         "today_low": 190.150,
@@ -169,6 +205,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 0.83020,
         "eqh": 0.83400,
         "eql": 0.82850,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 0.00520,
         "today_high": 0.83260,
         "today_low": 0.82980,
@@ -191,6 +229,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 2640.00,
         "eqh": 2664.20,
         "eql": 2632.80,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 32.50,
         "today_high": 2657.50,
         "today_low": 2639.00,
@@ -213,6 +253,8 @@ FALLBACK_MARKET_DATA: dict[str, dict[str, Any]] = {
         "ny_low": 20885.00,
         "eqh": 21075.00,
         "eql": 20790.00,
+        "h1_bearish_fvg": None,
+        "h1_bullish_fvg": None,
         "adr_5d": 285.00,
         "today_high": 21010.00,
         "today_low": 20870.00,
@@ -261,12 +303,12 @@ def extract_eat_session_extremes(
     target_eat_date: Any,
 ) -> dict[str, float | None]:
     """
-    Compute exact session Highs and Lows on `target_eat_date` using your exact
+    Compute exact session Highs and Lows on `target_eat_date` using exact
     Kenyan Time (EAT) windows:
-      - ASIA:      02:00 - 08:30 EAT (120 <= mins < 510)
-      - FRANKFURT: 09:50 - 10:50 EAT (590 <= mins < 650)
-      - LONDON:    11:00 - 12:30 EAT (660 <= mins < 750)
-      - NEW_YORK:  17:00 - 18:00 EAT (1020 <= mins < 1080)
+      - ASIA:      02:00 - 08:30 EAT
+      - FRANKFURT: 09:50 - 10:50 EAT
+      - LONDON:    11:00 - 12:30 EAT
+      - NEW_YORK:  17:00 - 18:00 EAT
     """
     day_bars = [
         (dt.astimezone(EAT), hi, lo, cl)
@@ -362,12 +404,146 @@ def detect_equal_levels(
     return eqh, eql
 
 
+def detect_unmitigated_h1_fvgs(
+    symbol: str,
+    hourly_bars: list[tuple[datetime, float, float, float]],
+    current_price: float,
+) -> tuple[str | None, str | None]:
+    """
+    Detect the closest unmitigated 3-candle 1-Hour Fair Value Gaps (H1 FVG):
+      - Bearish H1 FVG above current_price: bar[i-2].low > bar[i].high
+      - Bullish H1 FVG below current_price: bar[i-2].high < bar[i].low
+    Returns (bearish_fvg_str, bullish_fvg_str).
+    """
+    if len(hourly_bars) < 4:
+        return None, None
+
+    bars = hourly_bars[-36:]
+    best_bear: tuple[float, str] | None = None
+    best_bull: tuple[float, str] | None = None
+
+    for i in range(2, len(bars)):
+        hi_prev2, lo_prev2 = bars[i - 2][1], bars[i - 2][2]
+        hi_curr, lo_curr = bars[i][1], bars[i][2]
+
+        # Bearish FVG: gap between candle i high (bottom) and candle i-2 low (top)
+        if lo_prev2 > hi_curr:
+            fvg_bot, fvg_top = hi_curr, lo_prev2
+            # Unmitigated if no subsequent bar closed cleanly above fvg_top and price is below fvg_top
+            if current_price < fvg_top and not any(b[3] > fvg_top for b in bars[i + 1 :]):
+                dist = abs(fvg_bot - current_price)
+                label = f"{format_price(symbol, fvg_bot)}-{format_price(symbol, fvg_top)}"
+                if best_bear is None or dist < best_bear[0]:
+                    best_bear = (dist, label)
+
+        # Bullish FVG: gap between candle i-2 high (bottom) and candle i low (top)
+        if hi_prev2 < lo_curr:
+            fvg_bot, fvg_top = hi_prev2, lo_curr
+            # Unmitigated if no subsequent bar closed cleanly below fvg_bot and price is above fvg_bot
+            if current_price > fvg_bot and not any(b[3] < fvg_bot for b in bars[i + 1 :]):
+                dist = abs(current_price - fvg_top)
+                label = f"{format_price(symbol, fvg_bot)}-{format_price(symbol, fvg_top)}"
+                if best_bull is None or dist < best_bull[0]:
+                    best_bull = (dist, label)
+
+    return (best_bear[1] if best_bear else None), (best_bull[1] if best_bull else None)
+
+
+def is_wick_rejection_sweep(
+    bars: list[tuple[datetime, float, float, float]],
+    level: float,
+    direction: str,
+    current_price: float,
+) -> bool:
+    """
+    Verify a true stop-hunt wick rejection rather than a displacement breakout:
+      - direction == 'BEARISH': a candle wicked above `level` (hi > level) and
+        closed back below `level` (close <= level), `current_price < level`,
+        and no subsequent candle closed cleanly above `level`.
+      - direction == 'BULLISH': a candle wicked below `level` (lo < level) and
+        closed back above `level` (close >= level), `current_price > level`,
+        and no subsequent candle closed cleanly below `level`.
+    """
+    if not bars:
+        return False
+
+    if direction == "BEARISH":
+        if current_price >= level:
+            return False
+        swept_idx: int | None = None
+        for idx, (_, hi, _, cl) in enumerate(bars):
+            if hi > level and cl <= level:
+                swept_idx = idx
+        if swept_idx is None:
+            return False
+        # Invalidate if a later candle closed above the level (breakout displacement)
+        if any(b[3] > level for b in bars[swept_idx + 1 :]):
+            return False
+        return True
+
+    if direction == "BULLISH":
+        if current_price <= level:
+            return False
+        swept_idx = None
+        for idx, (_, _, lo, cl) in enumerate(bars):
+            if lo < level and cl >= level:
+                swept_idx = idx
+        if swept_idx is None:
+            return False
+        if any(b[3] < level for b in bars[swept_idx + 1 :]):
+            return False
+        return True
+
+    return False
+
+
+def check_pre_news_lockout(
+    symbol: str,
+    upcoming_events: list[Any] | None,
+    reference_time: datetime,
+    lockout_minutes: int = 30,
+) -> str | None:
+    """
+    Return a warning string if a HIGH-impact economic release for any currency
+    in `symbol` is scheduled within `lockout_minutes` (or within 5 mins post-release).
+    """
+    if not upcoming_events:
+        return None
+    relevant_ccys = INSTRUMENT_CURRENCIES.get(symbol.upper(), set())
+    if not relevant_ccys:
+        return None
+
+    now = reference_time if reference_time.tzinfo else reference_time.replace(tzinfo=timezone.utc)
+    for ev in upcoming_events:
+        impact = str(getattr(ev, "impact", "")).upper()
+        ccy = str(getattr(ev, "currency", "")).upper()
+        if impact != "HIGH" or ccy not in relevant_ccys:
+            continue
+        raw_time = getattr(ev, "scheduled_utc", None) or getattr(ev, "timestamp_utc", None)
+        if not raw_time:
+            continue
+        try:
+            ev_dt = datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
+            if ev_dt.tzinfo is None:
+                ev_dt = ev_dt.replace(tzinfo=timezone.utc)
+            mins_until = (ev_dt - now).total_seconds() / 60.0
+            if -5.0 <= mins_until <= float(lockout_minutes):
+                title = str(getattr(ev, "title", "High-Impact Event"))
+                if mins_until >= 0:
+                    return f"{ccy} {title} in {int(round(mins_until))}m"
+                return f"{ccy} {title} just released"
+        except ValueError:
+            continue
+    return None
+
+
 @dataclass(frozen=True)
 class InstrumentPlaybook:
     """
     Live spot price, ADR exhaustion metric, multi-timeframe liquidity pools
     (PDH/PDL, PWH/PWL, PMH/PML, exact EAT Asia/Frankfurt/London/NY sessions,
-    unswept EQH/EQL), live sweep status, and >1H POI + M15 entry playbook.
+    unswept EQH/EQL, unmitigated H1 FVGs), wick-rejection sweep status,
+    pre-news lockout state, and >1H POI + M15 entry playbook.
     """
 
     symbol: str
@@ -388,6 +564,8 @@ class InstrumentPlaybook:
     ny_low: float | None
     eqh: float | None
     eql: float | None
+    h1_bearish_fvg: str | None
+    h1_bullish_fvg: str | None
     adr_5d: float
     today_range: float
     adr_used_pct: float
@@ -425,6 +603,8 @@ class InstrumentPlaybook:
             ny_low=float(data["ny_low"]) if data.get("ny_low") is not None else None,
             eqh=float(data["eqh"]) if data.get("eqh") is not None else None,
             eql=float(data["eql"]) if data.get("eql") is not None else None,
+            h1_bearish_fvg=str(data["h1_bearish_fvg"]) if data.get("h1_bearish_fvg") else None,
+            h1_bullish_fvg=str(data["h1_bullish_fvg"]) if data.get("h1_bullish_fvg") else None,
             adr_5d=float(data.get("adr_5d", 0.0)),
             today_range=float(data.get("today_range", 0.0)),
             adr_used_pct=float(data.get("adr_used_pct", 0.0)),
@@ -438,21 +618,40 @@ class InstrumentPlaybook:
         )
 
 
+def summarize_feed_health(playbooks: dict[str, InstrumentPlaybook]) -> tuple[str, str]:
+    """
+    Return (label, tone) summarizing live market quote connectivity.
+    """
+    if not playbooks:
+        return "DATA: INITIALIZING", "neut"
+    sources = {pb.source for pb in playbooks.values()}
+    if "MT5_LIVE" in sources:
+        return "DATA: MT5 LIVE", "bull"
+    if "LIVE_MARKET" in sources:
+        return "DATA: YAHOO LIVE", "bull"
+    return "DATA: FALLBACK WARNING", "bear"
+
+
 class MarketLevelsEngine:
     """
-    Fetches daily, 1-hour, and 5-minute OHLC data to compute ADR exhaustion,
-    liquidity pools (PDH/PDL, PWH/PWL, PMH/PML, exact EAT Asia 02:00-08:30,
-    Frankfurt 09:50-10:50, London 11:00-12:30, NY 17:00-18:00, unswept EQH/EQL),
-    live sweeps, and >1H POI playbooks.
+    Fetches daily, 1-hour, and 5-minute OHLC data (from local MetaTrader 5 when
+    active, or Yahoo Finance in parallel) to compute ADR exhaustion, liquidity
+    pools, unmitigated H1 FVGs, wick-rejection sweeps, and pre-news lockouts.
     """
 
-    def __init__(self, timeout_seconds: float = 5.0, enable_live_quotes: bool = True):
+    def __init__(
+        self,
+        timeout_seconds: float = 5.0,
+        enable_live_quotes: bool = True,
+        enable_mt5: bool = True,
+    ):
         self.timeout_seconds = timeout_seconds
         self.enable_live_quotes = enable_live_quotes
+        self.enable_mt5 = enable_mt5
 
     def _fetch_yahoo_chart(self, ticker: str, interval: str, range_str: str) -> dict[str, Any]:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval={interval}&range={range_str}"
-        req = Request(url, headers={"User-Agent": "Mozilla/5.0 (NIFDA-AI/2.0)"})
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0 (NIFDA-AI/2.1)"})
         with urlopen(req, timeout=self.timeout_seconds) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         return payload["chart"]["result"][0]
@@ -472,6 +671,139 @@ class MarketLevelsEngine:
             bars.append((dt, float(hi), float(lo), float(cl)))
         return bars
 
+    def _fetch_mt5_structure(
+        self,
+        symbol: str,
+        now: datetime,
+    ) -> dict[str, Any] | None:
+        if not self.enable_mt5 or mt5 is None:
+            return None
+        try:
+            if not mt5.initialize():
+                return None
+
+            candidates = MT5_SYMBOL_CANDIDATES.get(symbol, [symbol])
+            all_symbols = mt5.symbols_get() or []
+            matched_name: str | None = None
+            for cand in candidates:
+                for s_info in all_symbols:
+                    if s_info.name.upper().startswith(cand.upper()):
+                        matched_name = s_info.name
+                        break
+                if matched_name:
+                    break
+
+            if not matched_name:
+                return None
+
+            mt5.symbol_select(matched_name, True)
+            tick = mt5.symbol_info_tick(matched_name)
+            d1_rates = mt5.copy_rates_from_pos(matched_name, mt5.TIMEFRAME_D1, 0, 35)
+            h1_rates = mt5.copy_rates_from_pos(matched_name, mt5.TIMEFRAME_H1, 0, 72)
+            m5_rates = mt5.copy_rates_from_pos(matched_name, mt5.TIMEFRAME_M5, 0, 600)
+
+            if tick is None or d1_rates is None or len(d1_rates) < 6 or m5_rates is None or len(m5_rates) < 12:
+                return None
+
+            current = float(tick.bid or tick.last)
+            now_eat = now.astimezone(EAT)
+
+            completed_days: list[tuple[datetime, float, float]] = []
+            for r in d1_rates:
+                dt = datetime.fromtimestamp(int(r["time"]), tz=timezone.utc)
+                if dt.date() < now.date():
+                    completed_days.append((dt, float(r["high"]), float(r["low"])))
+
+            if len(completed_days) < 5:
+                return None
+
+            pdh = completed_days[-1][1]
+            pdl = completed_days[-1][2]
+            adr_5d = sum(hi - lo for _, hi, lo in completed_days[-5:]) / 5.0
+
+            prev_week_dt = now - timedelta(days=7)
+            prev_iso = prev_week_dt.isocalendar()[:2]
+            prev_week_bars = [(hi, lo) for dt, hi, lo in completed_days if dt.isocalendar()[:2] == prev_iso]
+            pwh = max(hi for hi, _ in prev_week_bars) if prev_week_bars else max(hi for _, hi, _ in completed_days[-5:])
+            pwl = min(lo for _, lo in prev_week_bars) if prev_week_bars else min(lo for _, _, lo in completed_days[-5:])
+
+            prev_year = now.year - 1 if now.month == 1 else now.year
+            prev_month = 12 if now.month == 1 else now.month - 1
+            prev_month_bars = [
+                (hi, lo) for dt, hi, lo in completed_days if dt.year == prev_year and dt.month == prev_month
+            ]
+            pmh = max(hi for hi, _ in prev_month_bars) if prev_month_bars else max(hi for _, hi, _ in completed_days[-22:])
+            pml = min(lo for _, lo in prev_month_bars) if prev_month_bars else min(lo for _, _, lo in completed_days[-22:])
+
+            m5_bars = [
+                (
+                    datetime.fromtimestamp(int(r["time"]), tz=timezone.utc),
+                    float(r["high"]),
+                    float(r["low"]),
+                    float(r["close"]),
+                )
+                for r in m5_rates
+            ]
+            h1_bars = (
+                [
+                    (
+                        datetime.fromtimestamp(int(r["time"]), tz=timezone.utc),
+                        float(r["high"]),
+                        float(r["low"]),
+                        float(r["close"]),
+                    )
+                    for r in h1_rates
+                ]
+                if h1_rates is not None
+                else m5_bars
+            )
+
+            eat_today_bars = [b for b in m5_bars if b[0].astimezone(EAT).date() == now_eat.date()]
+            if not eat_today_bars:
+                eat_today_bars = m5_bars[-24:]
+
+            today_high = max(max(b[1] for b in eat_today_bars), current)
+            today_low = min(min(b[2] for b in eat_today_bars), current)
+            sess_extremes = extract_eat_session_extremes(m5_bars, now_eat.date())
+
+            tol = EQ_TOLERANCE_MAP.get(symbol, 0.0005)
+            eqh, eql = detect_equal_levels(
+                [b[1] for b in h1_bars[-48:]],
+                [b[2] for b in h1_bars[-48:]],
+                tol,
+                current_price=current,
+            )
+            h1_bear_fvg, h1_bull_fvg = detect_unmitigated_h1_fvgs(symbol, h1_bars, current)
+
+            return {
+                "current": current,
+                "pdh": pdh,
+                "pdl": pdl,
+                "pwh": pwh,
+                "pwl": pwl,
+                "pmh": pmh,
+                "pml": pml,
+                "asian_high": sess_extremes["asian_high"],
+                "asian_low": sess_extremes["asian_low"],
+                "frankfurt_high": sess_extremes["frankfurt_high"],
+                "frankfurt_low": sess_extremes["frankfurt_low"],
+                "london_high": sess_extremes["london_high"],
+                "london_low": sess_extremes["london_low"],
+                "ny_high": sess_extremes["ny_high"],
+                "ny_low": sess_extremes["ny_low"],
+                "eqh": eqh,
+                "eql": eql,
+                "h1_bearish_fvg": h1_bear_fvg,
+                "h1_bullish_fvg": h1_bull_fvg,
+                "adr_5d": adr_5d,
+                "today_high": today_high,
+                "today_low": today_low,
+                "intraday_bars": eat_today_bars,
+                "source": "MT5_LIVE",
+            }
+        except Exception:
+            return None
+
     def fetch_market_structure(
         self,
         symbol: str,
@@ -482,6 +814,11 @@ class MarketLevelsEngine:
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         now_eat = now.astimezone(EAT)
+
+        if self.enable_live_quotes:
+            mt5_data = self._fetch_mt5_structure(sym, now)
+            if mt5_data is not None:
+                return mt5_data
 
         ticker = YAHOO_TICKER_MAP.get(sym)
         if self.enable_live_quotes and ticker:
@@ -520,7 +857,6 @@ class MarketLevelsEngine:
                     last_5 = completed_days[-5:]
                     adr_5d = sum(hi - lo for _, hi, lo in last_5) / len(last_5)
 
-                    # Previous Calendar Week High / Low
                     prev_week_dt = now - timedelta(days=7)
                     prev_iso_year, prev_iso_week, _ = prev_week_dt.isocalendar()
                     prev_week_bars = [
@@ -535,7 +871,6 @@ class MarketLevelsEngine:
                         pwh = max(hi for _, hi, _ in completed_days[-5:])
                         pwl = min(lo for _, _, lo in completed_days[-5:])
 
-                    # Previous Calendar Month High / Low
                     prev_year = now.year - 1 if now.month == 1 else now.year
                     prev_month = 12 if now.month == 1 else now.month - 1
                     prev_month_bars = [
@@ -552,7 +887,6 @@ class MarketLevelsEngine:
 
                     current = float(intraday_meta.get("regularMarketPrice") or intraday_bars[-1][3])
 
-                    # Filter today's bars by Kenyan Time (EAT) date so 02:00-03:00 EAT is included
                     eat_today_bars = [
                         b for b in intraday_bars if b[0].astimezone(EAT).date() == now_eat.date()
                     ]
@@ -574,6 +908,7 @@ class MarketLevelsEngine:
                         tol,
                         current_price=current,
                     )
+                    h1_bear_fvg, h1_bull_fvg = detect_unmitigated_h1_fvgs(sym, h1_source, current)
 
                     return {
                         "current": current,
@@ -593,9 +928,12 @@ class MarketLevelsEngine:
                         "ny_low": sess_extremes["ny_low"],
                         "eqh": eqh,
                         "eql": eql,
+                        "h1_bearish_fvg": h1_bear_fvg,
+                        "h1_bullish_fvg": h1_bull_fvg,
                         "adr_5d": adr_5d,
                         "today_high": today_high,
                         "today_low": today_low,
+                        "intraday_bars": eat_today_bars,
                         "source": "LIVE_MARKET",
                     }
             except Exception:
@@ -610,6 +948,7 @@ class MarketLevelsEngine:
         inst: Any,
         market_data: dict[str, Any] | None = None,
         reference_time: datetime | None = None,
+        upcoming_events: list[Any] | None = None,
     ) -> InstrumentPlaybook:
         now = reference_time or datetime.now(timezone.utc)
         if now.tzinfo is None:
@@ -634,9 +973,12 @@ class MarketLevelsEngine:
         ny_low = float(data["ny_low"]) if data.get("ny_low") is not None else None
         eqh = float(data["eqh"]) if data.get("eqh") is not None else None
         eql = float(data["eql"]) if data.get("eql") is not None else None
+        h1_bearish_fvg = str(data["h1_bearish_fvg"]) if data.get("h1_bearish_fvg") else None
+        h1_bullish_fvg = str(data["h1_bullish_fvg"]) if data.get("h1_bullish_fvg") else None
         adr_5d = float(data["adr_5d"])
         today_high = float(data["today_high"])
         today_low = float(data["today_low"])
+        intraday_bars: list[tuple[datetime, float, float, float]] = data.get("intraday_bars") or []
         source = str(data.get("source", "REFERENCE_LEVELS"))
 
         today_range = max(today_high - today_low, 0.0)
@@ -660,7 +1002,7 @@ class MarketLevelsEngine:
         else:
             zone = "DISCOUNT"
 
-        # Detect live sweeps of Monthly, Weekly, Daily, exact EAT Session, and EQH/EQL pools
+        # Detect true wick-rejection sweeps (rejects candle-close breakouts)
         sweep_status = "UNTOUCHED"
         swept_bearish_pool: str | None = None
         swept_bullish_pool: str | None = None
@@ -676,7 +1018,13 @@ class MarketLevelsEngine:
             ("EQH", eqh),
         ]
         for label, lvl in bearish_pools:
-            if lvl is not None and today_high > lvl and current < lvl:
+            if lvl is None:
+                continue
+            if intraday_bars:
+                swept = is_wick_rejection_sweep(intraday_bars, lvl, "BEARISH", current)
+            else:
+                swept = today_high > lvl and current < lvl
+            if swept:
                 swept_bearish_pool = f"{label} ({format_price(inst.symbol, lvl)})"
                 break
 
@@ -691,7 +1039,13 @@ class MarketLevelsEngine:
             ("EQL", eql),
         ]
         for label, lvl in bullish_pools:
-            if lvl is not None and today_low < lvl and current > lvl:
+            if lvl is None:
+                continue
+            if intraday_bars:
+                swept = is_wick_rejection_sweep(intraday_bars, lvl, "BULLISH", current)
+            else:
+                swept = today_low < lvl and current > lvl
+            if swept:
                 swept_bullish_pool = f"{label} ({format_price(inst.symbol, lvl)})"
                 break
 
@@ -725,32 +1079,43 @@ class MarketLevelsEngine:
             eqh_txt = format_price(inst.symbol, eqh) if eqh is not None else "-"
             eql_txt = format_price(inst.symbol, eql) if eql is not None else "-"
             level_parts.append(f"EQH {eqh_txt} / EQL {eql_txt}")
+        if h1_bearish_fvg or h1_bullish_fvg:
+            fvg_txt = h1_bearish_fvg or h1_bullish_fvg
+            level_parts.append(f"H1 FVG {fvg_txt}")
 
         watch_levels = " | ".join(level_parts)
 
         near_today_low = today_range > 0 and ((current - today_low) / today_range) <= 0.30
         near_today_high = today_range > 0 and ((today_high - current) / today_range) <= 0.30
         in_killzone, killzone_label = detect_active_eat_killzone(now)
+        news_lockout = check_pre_news_lockout(inst.symbol, upcoming_events, now)
 
-        if inst.alignment == "CONFLICTED":
+        if news_lockout:
+            setup_status = "NEWS LOCKOUT"
+            playbook = (
+                f"NEWS LOCKOUT ({news_lockout}): High-impact release imminent. Freeze new entries "
+                f"and protect drawdown until post-news spread & M15 structure settle."
+            )
+        elif inst.alignment == "CONFLICTED":
             setup_status = "CONFLICTED"
             playbook = (
                 f"CONFLICTED: Structural macro & intraday shock clash. Stay flat between "
                 f"PDL {pdl_str} and PDH {pdh_str} until alignment confirms."
             )
         elif inst.final_bias == "BEARISH" and inst.conviction_tier in {"HIGH", "MEDIUM"}:
+            poi_label = f"H1 Bearish FVG ({h1_bearish_fvg})" if h1_bearish_fvg else ">1H bearish POI (OB/FVG)"
             if adr_used_pct >= 85.0 and near_today_low:
                 setup_status = "PLAYED OUT"
                 playbook = (
                     f"PLAYED OUT ({adr_used_pct:.0f}% ADR USED): Daily expansion already exhausted near lows. "
-                    f"Do NOT chase shorts—wait for next session reset or deep pullback into >1H bearish POI."
+                    f"Do NOT chase shorts—wait for next session reset or deep pullback into {poi_label}."
                 )
             elif swept_bearish_pool:
                 setup_status = "SWEPT & ACTIVE"
                 target_str = format_price(inst.symbol, eql) if eql is not None else pdl_str
                 playbook = (
-                    f"ACTIVE SHORT SETUP: {swept_bearish_pool} already swept! Wait for tap into "
-                    f">1H bearish POI (OB/FVG) + M15 MSS down; target PDL {pdl_str} / EQL {target_str}."
+                    f"ACTIVE SHORT SETUP: {swept_bearish_pool} wick-swept! Wait for tap into "
+                    f"{poi_label} + M15 MSS down; target PDL {pdl_str} / EQL {target_str}."
                 )
             else:
                 setup_status = "READY / WAIT"
@@ -770,21 +1135,22 @@ class MarketLevelsEngine:
                 window_note = "" if in_killzone else f" [{killzone_label}]"
                 playbook = (
                     f"WAIT FOR SHORT ({adr_used_pct:.0f}% ADR): Let price sweep {liq_pool} / PDH {pdh_str} "
-                    f"into a >1H bearish POI, then enter on M15 shift down toward PDL {pdl_str}.{window_note}"
+                    f"into {poi_label}, then enter on M15 shift down toward PDL {pdl_str}.{window_note}"
                 )
         elif inst.final_bias == "BULLISH" and inst.conviction_tier in {"HIGH", "MEDIUM"}:
+            poi_label = f"H1 Bullish FVG ({h1_bullish_fvg})" if h1_bullish_fvg else ">1H bullish POI (OB/FVG)"
             if adr_used_pct >= 85.0 and near_today_high:
                 setup_status = "PLAYED OUT"
                 playbook = (
                     f"PLAYED OUT ({adr_used_pct:.0f}% ADR USED): Daily expansion already exhausted near highs. "
-                    f"Do NOT chase longs—wait for next session reset or deep pullback into >1H bullish POI."
+                    f"Do NOT chase longs—wait for next session reset or deep pullback into {poi_label}."
                 )
             elif swept_bullish_pool:
                 setup_status = "SWEPT & ACTIVE"
                 target_str = format_price(inst.symbol, eqh) if eqh is not None else pdh_str
                 playbook = (
-                    f"ACTIVE LONG SETUP: {swept_bullish_pool} already swept! Wait for tap into "
-                    f">1H bullish POI (OB/FVG) + M15 MSS up; target PDH {pdh_str} / EQH {target_str}."
+                    f"ACTIVE LONG SETUP: {swept_bullish_pool} wick-swept! Wait for tap into "
+                    f"{poi_label} + M15 MSS up; target PDH {pdh_str} / EQH {target_str}."
                 )
             else:
                 setup_status = "READY / WAIT"
@@ -804,7 +1170,7 @@ class MarketLevelsEngine:
                 window_note = "" if in_killzone else f" [{killzone_label}]"
                 playbook = (
                     f"WAIT FOR LONG ({adr_used_pct:.0f}% ADR): Let price sweep {liq_pool} / PDL {pdl_str} "
-                    f"into a >1H bullish POI, then enter on M15 shift up toward PDH {pdh_str}.{window_note}"
+                    f"into {poi_label}, then enter on M15 shift up toward PDH {pdh_str}.{window_note}"
                 )
         else:
             setup_status = "NO EDGE"
@@ -832,6 +1198,8 @@ class MarketLevelsEngine:
             ny_low=ny_low,
             eqh=eqh,
             eql=eql,
+            h1_bearish_fvg=h1_bearish_fvg,
+            h1_bullish_fvg=h1_bullish_fvg,
             adr_5d=round(adr_5d, 5),
             today_range=round(today_range, 5),
             adr_used_pct=adr_used_pct,
@@ -848,11 +1216,35 @@ class MarketLevelsEngine:
         self,
         snapshot: NIFDASynthesisSnapshot,
         reference_time: datetime | None = None,
+        upcoming_events: list[Any] | None = None,
     ) -> dict[str, InstrumentPlaybook]:
-        return {
-            symbol: self.build_instrument_playbook(inst, reference_time=reference_time)
-            for symbol, inst in snapshot.instruments.items()
-        }
+        items = list(snapshot.instruments.items())
+        if not items:
+            return {}
+
+        if not self.enable_live_quotes:
+            return {
+                symbol: self.build_instrument_playbook(
+                    inst,
+                    reference_time=reference_time,
+                    upcoming_events=upcoming_events,
+                )
+                for symbol, inst in items
+            }
+
+        def _worker(item: tuple[str, Any]) -> tuple[str, InstrumentPlaybook]:
+            symbol, inst = item
+            pb = self.build_instrument_playbook(
+                inst,
+                reference_time=reference_time,
+                upcoming_events=upcoming_events,
+            )
+            return symbol, pb
+
+        max_workers = min(8, len(items))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            results = list(executor.map(_worker, items))
+        return dict(results)
 
 
 class MarketLevelsStore:
