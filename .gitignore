@@ -20,3 +20,5 @@ Thumbs.db
 .nifda_daemon_test/
 
 .nifda_dashboard_test/
+
+.nifda_audit_test/

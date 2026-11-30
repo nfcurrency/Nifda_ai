@@ -12,6 +12,7 @@ from ingestion.live_feeds import (
     LivePublicCalendarAdapter,
     SeenEventTracker,
 )
+from intelligence.audit_journal import AuditJournal
 from intelligence.persistence import BiasChangeEvent, SnapshotStore
 from intelligence.synthesis import NIFDASynthesisSnapshot, SynthesisEngine
 
@@ -69,7 +70,7 @@ def run_poll_cycle(
 ) -> PollCycleResult:
     """
     Execute one deterministic polling, ingestion, synthesis, persistence,
-    and alert evaluation cycle.
+    audit journaling, and alert evaluation cycle.
     """
     now = reference_time or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -78,6 +79,7 @@ def run_poll_cycle(
     session = detect_active_session(now)
     store = SnapshotStore(state_dir=state_dir)
     tracker = SeenEventTracker(state_dir=state_dir)
+    journal = AuditJournal(state_dir=state_dir)
 
     context = store.load_context()
     seen_ids = tracker.load()
@@ -127,13 +129,15 @@ def run_poll_cycle(
     store.save_context(context)
     changes = store.save_snapshot(snapshot)
 
+    journal.record_cycle(snapshot=snapshot, changes=changes, session=session)
+    journal.export_snapshot_csv(snapshot=snapshot, session=session)
+
     briefing_text = alert_engine.format_briefing(
         snapshot,
         changes=changes,
         session_label=session,
     )
 
-    # Track one-time session opening briefings per UTC date + session
     session_marker = f"SESSION_BRIEFING::{now.strftime('%Y-%m-%d')}::{session}"
     session_briefing_sent = False
     alert_sent = False
