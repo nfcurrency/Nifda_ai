@@ -13,3 +13,6 @@ __pycache__/
 
 .DS_Store
 Thumbs.db
+
+.nifda_state/
+.nifda_test_state/
