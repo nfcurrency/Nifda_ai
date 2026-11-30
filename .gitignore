@@ -16,3 +16,5 @@ Thumbs.db
 
 .nifda_state/
 .nifda_test_state/
+
+.nifda_daemon_test/
