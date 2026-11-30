@@ -1,10 +1,10 @@
-from dataclasses import asdict, dataclass
+﻿from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 
-from intelligence.synthesis import NIFDASynthesisSnapshot, SynthesizedInstrument
+from intelligence.synthesis import NIFDASynthesisSnapshot
 
 
 YAHOO_TICKER_MAP: dict[str, str] = {
@@ -123,7 +123,7 @@ class MarketLevelsEngine:
 
     def build_instrument_playbook(
         self,
-        inst: SynthesizedInstrument,
+        inst: Any,
         quote_override: tuple[float, float, float, float, float, str] | None = None,
     ) -> InstrumentPlaybook:
         current, pdh, pdl, range_high, range_low, source = (
@@ -177,7 +177,7 @@ class MarketLevelsEngine:
                 )
         else:
             playbook = (
-                f"NO EDGE ({inst.conviction_tier}): Monitor range PDL {pdl_str} – PDH {pdh_str}; "
+                f"NO EDGE ({inst.conviction_tier}): Monitor range PDL {pdl_str} â€“ PDH {pdh_str}; "
                 f"wait for high-impact catalyst."
             )
 
