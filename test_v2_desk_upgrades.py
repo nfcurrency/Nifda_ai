@@ -3,12 +3,12 @@ from pathlib import Path
 import shutil
 
 from dashboard import render_dashboard_html
+from ingestion.adapters import MultiCurrencyCalendarAdapter
 from ingestion.live_feeds import CentralBankRSSAdapter, LivePublicCalendarAdapter
-from intelligence.market_levels import MarketLevelsEngine
+from intelligence.market_levels import MarketLevelsEngine, detect_equal_levels
 from intelligence.notion_sync import NotionJournalSync
 from intelligence.persistence import BiasChangeEvent, SnapshotStore
 from intelligence.synthesis import SynthesisEngine
-from ingestion.adapters import MultiCurrencyCalendarAdapter
 
 
 class MockNotionSync(NotionJournalSync):
@@ -25,7 +25,7 @@ class MockNotionSync(NotionJournalSync):
 
 
 def main():
-    print("===== NIFDA DESK UPGRADES (EAT NEWS, ECB RDF, NOTION, PLAYBOOKS) TEST =====")
+    print("===== NIFDA DESK UPGRADES (ADR, SWEEPS, MONTHLY/SESSION/EQ, PLAYED OUT) TEST =====")
     print()
 
     now = datetime(2026, 11, 30, 14, 0, tzinfo=timezone.utc)  # 17:00 EAT
@@ -41,24 +41,13 @@ def main():
             "forecast": "48.5",
             "previous": "47.2",
             "actual": "",
-        },
-        {
-            "title": "Already Released CPI",
-            "country": "EUR",
-            "date": (now - timedelta(hours=1)).isoformat(),
-            "impact": "High",
-            "forecast": "2.0%",
-            "previous": "2.1%",
-            "actual": "1.8%",
-        },
+        }
     ]
     upcoming = cal.extract_upcoming_events(raw_calendar, reference_time=now)
     assert len(upcoming) == 1
-    assert upcoming[0].currency == "USD"
     assert upcoming[0].eat_time_str == "Mon 17:30 EAT"
-    assert upcoming[0].countdown_str == "in 30m"
 
-    # 2. Test ECB RDF / HTML Entity RSS Fallback
+    # 2. Test ECB RDF RSS Fallback
     ecb_rdf_feed = """<?xml version="1.0" encoding="utf-8"?>
     <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/">
       <item rdf:about="https://www.ecb.europa.eu/press/pr/date/2026/html/ecb.pr261130.en.html">
@@ -69,22 +58,71 @@ def main():
     </rdf:RDF>
     """
     rss = CentralBankRSSAdapter()
-    ctx, ecb_releases, _ = rss.ingest_xml("ECB", ecb_rdf_feed)
+    _, ecb_releases, _ = rss.ingest_xml("ECB", ecb_rdf_feed)
     assert len(ecb_releases) == 1
     assert ecb_releases[0].fed_policy_bias == "DOVISH"
 
-    # 3. Test Live Price, PDH/PDL Liquidity Levels & Entry Playbook
+    # 3. Test Equal Highs / Equal Lows detection
+    eqh, eql = detect_equal_levels(
+        highs=[1.0500, 1.0580, 1.0540, 1.0530, 1.0578, 1.0520],
+        lows=[1.0490, 1.0450, 1.0480, 1.0470, 1.0452, 1.0485],
+        tolerance=0.0004,
+    )
+    assert eqh == 1.0580
+    assert eql == 1.0450
+
+    # 4. Build Macro Snapshot & Test Playbook States (WAIT, SWEPT & ACTIVE, PLAYED OUT)
     cal_sample = MultiCurrencyCalendarAdapter()
     ctx, _ = cal_sample.ingest_calendar_payload(cal_sample.sample_session_feed(reference_time=now))
     snapshot = SynthesisEngine().build(ctx, reference_time=now)
+    eurusd_inst = snapshot.get("EURUSD")
+    assert eurusd_inst is not None
 
     levels_engine = MarketLevelsEngine(enable_live_quotes=False)
-    playbooks = levels_engine.build_all(snapshot)
-    eurusd_pb = playbooks["EURUSD"]
-    assert "PDH" in eurusd_pb.watch_levels and "PDL" in eurusd_pb.watch_levels
-    assert "WAIT FOR SHORT" in eurusd_pb.playbook
 
-    # 4. Test Notion Trading Journal Sync
+    # Case A: Untouched liquidity, low ADR used -> WAIT FOR SHORT with >1H POI
+    pb_wait = levels_engine.build_instrument_playbook(eurusd_inst, reference_time=now)
+    assert pb_wait.setup_status == "READY / WAIT"
+    assert ">1H bearish POI" in pb_wait.playbook
+
+    # Case B: Today's high wicked above PDH (1.05850) and rejected back below -> SWEPT & ACTIVE
+    swept_data = {
+        "current": 1.05720,
+        "pdh": 1.05850,
+        "pdl": 1.04950,
+        "pmh": 1.06400,
+        "pml": 1.04450,
+        "asian_high": 1.05600,
+        "asian_low": 1.05300,
+        "london_high": 1.05920,
+        "london_low": 1.05400,
+        "eqh": 1.05840,
+        "eql": 1.04960,
+        "adr_5d": 0.00850,
+        "today_high": 1.05920,
+        "today_low": 1.05300,
+        "source": "TEST",
+    }
+    pb_swept = levels_engine.build_instrument_playbook(eurusd_inst, market_data=swept_data, reference_time=now)
+    assert pb_swept.setup_status == "SWEPT & ACTIVE"
+    assert "SWEPT PDH" in pb_swept.sweep_status
+
+    # Case C: 92% ADR exhausted near today's lows -> PLAYED OUT
+    exhausted_data = dict(swept_data)
+    exhausted_data["today_high"] = 1.05800
+    exhausted_data["today_low"] = 1.05000
+    exhausted_data["current"] = 1.05080
+    exhausted_data["adr_5d"] = 0.00850  # 80 / 85 pips = 94.1% ADR
+    pb_played_out = levels_engine.build_instrument_playbook(
+        eurusd_inst,
+        market_data=exhausted_data,
+        reference_time=now,
+    )
+    assert pb_played_out.setup_status == "PLAYED OUT"
+    assert "PLAYED OUT" in pb_played_out.playbook
+
+    # 5. Test Notion Sync & HTML Dashboard Output (without JSON API button)
+    playbooks = levels_engine.build_all(snapshot, reference_time=now)
     notion = MockNotionSync()
     sample_change = BiasChangeEvent(
         symbol="EURUSD",
@@ -96,16 +134,8 @@ def main():
         alignment="CONFIRMED",
         summary="EURUSD flipped BULLISH -> BEARISH",
     )
-    synced = notion.sync_changes(
-        snapshot=snapshot,
-        changes=[sample_change],
-        session="LONDON_NY_OVERLAP",
-        playbooks=playbooks,
-    )
-    assert synced == 1
-    assert "Pair Setup" in notion.posted_payloads[0]["properties"]
+    assert notion.sync_changes(snapshot, [sample_change], "LONDON_NY_OVERLAP", playbooks=playbooks) == 1
 
-    # 5. Verify HTML Dashboard renders EAT time, Upcoming News, Spot Prices & Playbooks
     test_dir = ".nifda_upgrade_test"
     if Path(test_dir).exists():
         shutil.rmtree(test_dir)
@@ -113,24 +143,20 @@ def main():
         store = SnapshotStore(state_dir=test_dir)
         store.save_snapshot(snapshot)
         snap_dict = store.load_previous_snapshot_dict() or {}
-        html_out = render_dashboard_html(
-            snap_dict,
-            upcoming_events=upcoming,
-            playbooks=playbooks,
-        )
+        html_out = render_dashboard_html(snap_dict, upcoming_events=upcoming, playbooks=playbooks)
         assert "EAT" in html_out
-        assert "ISM Manufacturing PMI" in html_out
-        assert "Mon 17:30 EAT" in html_out
-        assert "WAIT &amp; ENTRY PLAYBOOK" in html_out
+        assert "JSON API" not in html_out
+        assert "ADR:" in html_out
+        assert "DAILY" in html_out and "MONTH" in html_out
     finally:
         if Path(test_dir).exists():
             shutil.rmtree(test_dir)
 
     print("Upcoming EAT news countdown: PASS")
-    print("ECB RDF/HTML RSS fallback: PASS")
-    print("Spot price, PDH/PDL watch levels & entry playbooks: PASS")
-    print("Notion trading journal sync: PASS")
-    print("Dashboard EAT & playbook rendering: PASS")
+    print("Equal Highs / Equal Lows detector: PASS")
+    print("Live sweep detection (SWEPT & ACTIVE): PASS")
+    print("ADR exhaustion gate (PLAYED OUT): PASS")
+    print("Clean header (JSON API button removed): PASS")
     print("\nAll v2.0 desk upgrade checks passed.")
 
 

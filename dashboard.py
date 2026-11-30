@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from daemon import detect_active_session, run_poll_cycle
 from ingestion.live_feeds import UpcomingEvent, UpcomingEventsStore
-from intelligence.market_levels import InstrumentPlaybook, MarketLevelsStore
+from intelligence.market_levels import InstrumentPlaybook, MarketLevelsStore, format_price
 from intelligence.persistence import SnapshotStore
 
 
@@ -20,8 +20,8 @@ def load_or_initialize_desk_state(
     use_live_feeds: bool = False,
 ) -> tuple[dict[str, Any], list[UpcomingEvent], dict[str, InstrumentPlaybook]]:
     """
-    Load the latest snapshot, upcoming EAT news events, and live price/PDH/PDL
-    entry playbooks, initializing them on first run if absent.
+    Load the latest snapshot, upcoming EAT news events, and live price/liquidity
+    entry playbooks, initializing or upgrading cached state if needed.
     """
     store = SnapshotStore(state_dir=state_dir)
     upcoming_store = UpcomingEventsStore(state_dir=state_dir)
@@ -29,7 +29,9 @@ def load_or_initialize_desk_state(
 
     payload = store.load_previous_snapshot_dict()
     playbooks = levels_store.load()
-    if payload is None or not playbooks:
+    needs_upgrade = not playbooks or any(pb.adr_5d <= 0 for pb in playbooks.values())
+
+    if payload is None or needs_upgrade:
         run_poll_cycle(state_dir=state_dir, use_live_feeds=use_live_feeds)
         payload = store.load_previous_snapshot_dict() or {}
         playbooks = levels_store.load()
@@ -47,15 +49,41 @@ def _bias_badge_class(bias: str) -> str:
     return "badge-neut"
 
 
-def _alignment_badge_class(alignment: str) -> str:
-    upper = alignment.upper()
-    if upper == "CONFIRMED":
+def _setup_badge_class(status: str) -> str:
+    upper = status.upper()
+    if upper == "SWEPT & ACTIVE":
         return "badge-bull"
-    if upper == "CONFLICTED":
-        return "badge-bear"
-    if upper == "SHOCK_DRIVEN":
+    if upper == "READY / WAIT":
         return "badge-blue"
+    if upper in {"PLAYED OUT", "CONFLICTED"}:
+        return "badge-bear"
     return "badge-neut"
+
+
+def _render_liquidity_stack(pb: InstrumentPlaybook) -> str:
+    pdh_s = format_price(pb.symbol, pb.pdh)
+    pdl_s = format_price(pb.symbol, pb.pdl)
+    pmh_s = format_price(pb.symbol, pb.pmh)
+    pml_s = format_price(pb.symbol, pb.pml)
+
+    lines = [
+        f"<div><span class='lvl-tag'>DAILY</span> PDH {pdh_s} / PDL {pdl_s}</div>",
+        f"<div><span class='lvl-tag'>MONTH</span> PMH {pmh_s} / PML {pml_s}</div>",
+    ]
+    if pb.asian_high is not None and pb.asian_low is not None:
+        lines.append(
+            f"<div><span class='lvl-tag'>ASIA</span> {format_price(pb.symbol, pb.asian_high)} / {format_price(pb.symbol, pb.asian_low)}</div>"
+        )
+    if pb.london_high is not None and pb.london_low is not None:
+        lines.append(
+            f"<div><span class='lvl-tag'>LDN</span> {format_price(pb.symbol, pb.london_high)} / {format_price(pb.symbol, pb.london_low)}</div>"
+        )
+    if pb.eqh is not None or pb.eql is not None:
+        eqh_txt = format_price(pb.symbol, pb.eqh) if pb.eqh is not None else "-"
+        eql_txt = format_price(pb.symbol, pb.eql) if pb.eql is not None else "-"
+        lines.append(f"<div><span class='lvl-tag'>EQUAL</span> EQH {eqh_txt} / EQL {eql_txt}</div>")
+
+    return "".join(lines)
 
 
 def render_dashboard_html(
@@ -66,8 +94,8 @@ def render_dashboard_html(
 ) -> str:
     """
     Render the color-coded dark slate desk terminal in Kenyan Time (EAT / UTC+3)
-    with upcoming news countdowns, live spot prices, PDH/PDL watch levels,
-    and conditional entry playbooks.
+    with upcoming news countdowns, ADR exhaustion gauges, multi-timeframe
+    liquidity levels, and >1H POI + M15 entry playbooks.
     """
     raw_ts = snapshot_payload.get("timestamp", datetime.now(timezone.utc).isoformat())
     try:
@@ -84,7 +112,6 @@ def render_dashboard_html(
     strongest = html.escape(str(snapshot_payload.get("strongest_currency", "N/A")))
     weakest = html.escape(str(snapshot_payload.get("weakest_currency", "N/A")))
 
-    # Upcoming News Banner (Kenyan Time EAT)
     upcoming_list = upcoming_events or []
     if upcoming_list:
         event_pills: list[str] = []
@@ -173,18 +200,37 @@ def render_dashboard_html(
         driver = html.escape(str(inst.get("primary_driver", "")))
 
         pb = pb_map.get(sym)
-        spot_html = (
-            f"<div class='mono bold price-val'>{html.escape(pb.price_formatted)}</div>"
-            f"<div class='zone-tag'>{html.escape(pb.price_zone)}</div>"
-            if pb
-            else "<span class='meta'>-</span>"
-        )
-        levels_html = html.escape(pb.watch_levels) if pb else "-"
-        playbook_html = html.escape(pb.playbook) if pb else driver
+        if pb:
+            adr_cls = "text-bear" if pb.adr_used_pct >= 85.0 else ("text-amber" if pb.adr_used_pct >= 65.0 else "text-bull")
+            spot_html = (
+                f"<div class='mono bold price-val'>{html.escape(pb.price_formatted)}</div>"
+                f"<div class='zone-tag'>{html.escape(pb.price_zone)}</div>"
+                f"<div class='adr-tag {adr_cls}'>ADR: {pb.adr_used_pct:.0f}% USED</div>"
+            )
+            levels_html = _render_liquidity_stack(pb)
+            status_badge = f"<span class='badge {_setup_badge_class(pb.setup_status)}'>{html.escape(pb.setup_status)}</span>"
+            sweep_tag = (
+                f"<span class='sweep-pill'>{html.escape(pb.sweep_status)}</span>"
+                if pb.sweep_status != "UNTOUCHED"
+                else "<span class='meta'>LIQUIDITY UNTOUCHED</span>"
+            )
+            playbook_html = (
+                f"<div class='status-line'>{status_badge} {sweep_tag}</div>"
+                f"<div class='playbook-text'>{html.escape(pb.playbook)}</div>"
+                f"<div class='driver-sub'>MACRO ({alignment}): {driver}</div>"
+            )
+            row_cls = (
+                "row-played-out"
+                if pb.setup_status == "PLAYED OUT"
+                else ("row-high" if tier == "HIGH" and final_bias != "NEUTRAL" else "")
+            )
+        else:
+            spot_html = "<span class='meta'>-</span>"
+            levels_html = "-"
+            playbook_html = f"<div class='playbook-text'>{driver}</div>"
+            row_cls = ""
 
-        row_cls = "row-high" if tier == "HIGH" and final_bias != "NEUTRAL" else ""
         bias_cls = _bias_badge_class(final_bias)
-        align_cls = _alignment_badge_class(alignment)
         tier_cls = "text-blue bold" if tier == "HIGH" else ("text-amber" if tier == "MEDIUM" else "text-neut")
 
         table_rows.append(
@@ -194,12 +240,8 @@ def render_dashboard_html(
                 <td>{spot_html}</td>
                 <td><span class="badge {bias_cls}">{final_bias}</span></td>
                 <td class="mono {tier_cls}">{tier} ({conv:.2f})</td>
-                <td><span class="badge {align_cls}">{alignment}</span></td>
                 <td class="mono levels-cell">{levels_html}</td>
-                <td class="playbook-cell">
-                    <div class="playbook-text">{playbook_html}</div>
-                    <div class="driver-sub">MACRO: {driver}</div>
-                </td>
+                <td class="playbook-cell">{playbook_html}</td>
             </tr>
             """
         )
@@ -242,7 +284,7 @@ def render_dashboard_html(
             padding: 22px;
             line-height: 1.5;
         }}
-        .container {{ max-width: 1360px; margin: 0 auto; }}
+        .container {{ max-width: 1400px; margin: 0 auto; }}
         header {{
             display: flex;
             flex-wrap: wrap;
@@ -330,22 +372,15 @@ def render_dashboard_html(
             background: var(--blue-btn);
             color: #ffffff;
             border: 1px solid var(--blue-btn);
-            padding: 7px 14px;
+            padding: 8px 16px;
             border-radius: 6px;
             font-weight: 700;
             font-size: 0.78rem;
             letter-spacing: 0.05em;
             cursor: pointer;
-            text-decoration: none;
             transition: background 0.15s ease;
         }}
         .btn:hover {{ background: var(--blue-btn-hover); }}
-        .btn-secondary {{
-            background: var(--surface);
-            color: var(--text);
-            border: 1px solid var(--border);
-        }}
-        .btn-secondary:hover {{ background: var(--surface-elevated); }}
         .section-title {{
             font-size: 0.78rem;
             letter-spacing: 0.12em;
@@ -379,7 +414,7 @@ def render_dashboard_html(
         }}
         .meta {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 0.75rem;
+            font-size: 0.74rem;
             color: var(--muted);
             margin-top: 2px;
         }}
@@ -415,21 +450,41 @@ def render_dashboard_html(
             font-weight: 700;
             white-space: nowrap;
         }}
-        td {{ padding: 12px 13px; border-bottom: 1px solid var(--border); vertical-align: middle; }}
+        td {{ padding: 13px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }}
         tr:hover {{ background: rgba(255, 255, 255, 0.02); }}
         tr.row-high {{ background: rgba(56, 189, 248, 0.045); }}
-        .symbol-cell {{ color: #ffffff; font-size: 0.92rem; white-space: nowrap; }}
-        .price-val {{ color: #ffffff; font-size: 0.9rem; }}
+        tr.row-played-out {{ opacity: 0.65; background: rgba(239, 68, 68, 0.03); }}
+        .symbol-cell {{ color: #ffffff; font-size: 0.94rem; white-space: nowrap; }}
+        .price-val {{ color: #ffffff; font-size: 0.92rem; }}
         .zone-tag {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            font-size: 0.67rem;
+            font-size: 0.68rem;
             color: var(--blue);
             margin-top: 2px;
         }}
-        .levels-cell {{ color: #e5e7eb; font-size: 0.78rem; white-space: nowrap; }}
-        .playbook-cell {{ max-width: 440px; }}
+        .adr-tag {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.69rem;
+            font-weight: 700;
+            margin-top: 2px;
+        }}
+        .levels-cell {{ color: #e5e7eb; font-size: 0.75rem; white-space: nowrap; line-height: 1.55; }}
+        .lvl-tag {{
+            display: inline-block;
+            width: 44px;
+            color: var(--blue);
+            font-weight: 700;
+        }}
+        .playbook-cell {{ max-width: 470px; }}
+        .status-line {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }}
+        .sweep-pill {{
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.71rem;
+            color: var(--amber);
+            font-weight: 700;
+        }}
         .playbook-text {{ color: #f3f4f6; font-size: 0.83rem; font-weight: 500; }}
-        .driver-sub {{ color: var(--muted); font-size: 0.75rem; margin-top: 3px; }}
+        .driver-sub {{ color: var(--muted); font-size: 0.74rem; margin-top: 4px; }}
         .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
         .bold {{ font-weight: 700; }}
         footer {{
@@ -452,7 +507,7 @@ def render_dashboard_html(
                     <span class="live-dot"></span>
                     <h1>NIFDA AI // DESK INTELLIGENCE</h1>
                 </div>
-                <div class="subtitle">MACRO BIAS, LIQUIDITY LEVELS &amp; ENTRY CONFLUENCE ENGINE</div>
+                <div class="subtitle">MACRO BIAS, LIQUIDITY SWEEPS, ADR EXHAUSTION &amp; &gt;1H POI PLAYBOOKS</div>
             </div>
             <div class="status-bar">
                 <span class="pill pill-session">SESSION: {html.escape(session_name)}</span>
@@ -461,7 +516,6 @@ def render_dashboard_html(
                     WEAKEST: <strong class="text-bear">{weakest}</strong>
                 </span>
                 <button id="refresh-btn" class="btn" onclick="triggerRefresh()">REFRESH CYCLE</button>
-                <a class="btn btn-secondary" href="/api/snapshot" target="_blank">JSON API</a>
             </div>
         </header>
 
@@ -478,12 +532,11 @@ def render_dashboard_html(
                 <thead>
                     <tr>
                         <th>SYMBOL</th>
-                        <th>CURRENT PRICE</th>
+                        <th>SPOT &amp; ADR</th>
                         <th>BIAS</th>
                         <th>CONVICTION</th>
-                        <th>ALIGNMENT</th>
-                        <th>WATCH LEVELS</th>
-                        <th>WAIT &amp; ENTRY PLAYBOOK</th>
+                        <th>LIQUIDITY POOLS (D / M / SESS / EQ)</th>
+                        <th>WAIT &amp; ENTRY PLAYBOOK (&gt;1H POI + M15)</th>
                     </tr>
                 </thead>
                 <tbody>
