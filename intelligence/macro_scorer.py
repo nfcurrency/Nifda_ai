@@ -8,7 +8,7 @@ from intelligence.evidence import (
 
 class MacroScorer:
     """
-    Converts multiple economic releases into an aggregate
+    Converts active economic releases into an aggregate
     macroeconomic assessment using evidence strength.
     """
 
@@ -17,7 +17,7 @@ class MacroScorer:
         growth_score = 0.0
         fed_score = 0.0
 
-        for release in context.releases:
+        for release in context.active_releases():
             surprise_strength = calculate_surprise_strength(
                 release.surprise
             )
