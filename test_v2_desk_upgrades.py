@@ -62,11 +62,12 @@ def main():
     assert len(ecb_releases) == 1
     assert ecb_releases[0].fed_policy_bias == "DOVISH"
 
-    # 3. Test Equal Highs / Equal Lows detection
+    # 3. Test Unswept Equal Highs / Equal Lows detection
     eqh, eql = detect_equal_levels(
         highs=[1.0500, 1.0580, 1.0540, 1.0530, 1.0578, 1.0520],
         lows=[1.0490, 1.0450, 1.0480, 1.0470, 1.0452, 1.0485],
         tolerance=0.0004,
+        current_price=1.0520,
     )
     assert eqh == 1.0580
     assert eql == 1.0450
@@ -80,44 +81,52 @@ def main():
 
     levels_engine = MarketLevelsEngine(enable_live_quotes=False)
 
-    # Case A: Untouched liquidity, low ADR used -> WAIT FOR SHORT with >1H POI
-    pb_wait = levels_engine.build_instrument_playbook(eurusd_inst, reference_time=now)
+    # Case A: Fresh mid-session setup (35% ADR used, untouched liquidity) -> READY / WAIT
+    fresh_session_data = {
+        "current": 1.09310,
+        "pdh": 1.09866,
+        "pdl": 1.09353,
+        "pwh": 1.10020,
+        "pwl": 1.08820,
+        "pmh": 1.12853,
+        "pml": 1.11095,
+        "asian_high": 1.09401,
+        "asian_low": 1.09120,
+        "frankfurt_high": 1.09360,
+        "frankfurt_low": 1.09180,
+        "london_high": 1.09380,
+        "london_low": 1.09150,
+        "ny_high": None,
+        "ny_low": None,
+        "eqh": 1.09401,
+        "eql": 1.08820,
+        "adr_5d": 0.00800,
+        "today_high": 1.09401,
+        "today_low": 1.09120,
+        "source": "TEST",
+    }
+    pb_wait = levels_engine.build_instrument_playbook(
+        eurusd_inst,
+        market_data=fresh_session_data,
+        reference_time=now,
+    )
     assert pb_wait.setup_status == "READY / WAIT"
     assert ">1H bearish POI" in pb_wait.playbook
 
-    # Case B: Today's high wicked above PDH (1.05850) and rejected back below -> SWEPT & ACTIVE
-    swept_data = {
-        "current": 1.05720,
-        "pdh": 1.05850,
-        "pdl": 1.04950,
-        "pmh": 1.06400,
-        "pml": 1.04450,
-        "asian_high": 1.05600,
-        "asian_low": 1.05300,
-        "london_high": 1.05920,
-        "london_low": 1.05400,
-        "eqh": 1.05840,
-        "eql": 1.04960,
-        "adr_5d": 0.00850,
-        "today_high": 1.05920,
-        "today_low": 1.05300,
-        "source": "TEST",
-    }
-    pb_swept = levels_engine.build_instrument_playbook(eurusd_inst, market_data=swept_data, reference_time=now)
+    # Case B: Today's high wicked above PDH (1.09866) and rejected back below -> SWEPT & ACTIVE
+    swept_data = dict(fresh_session_data)
+    swept_data["today_high"] = 1.09910
+    swept_data["current"] = 1.09720
+    pb_swept = levels_engine.build_instrument_playbook(
+        eurusd_inst,
+        market_data=swept_data,
+        reference_time=now,
+    )
     assert pb_swept.setup_status == "SWEPT & ACTIVE"
     assert "SWEPT PDH" in pb_swept.sweep_status
 
-    # Case C: 92% ADR exhausted near today's lows -> PLAYED OUT
-    exhausted_data = dict(swept_data)
-    exhausted_data["today_high"] = 1.05800
-    exhausted_data["today_low"] = 1.05000
-    exhausted_data["current"] = 1.05080
-    exhausted_data["adr_5d"] = 0.00850  # 80 / 85 pips = 94.1% ADR
-    pb_played_out = levels_engine.build_instrument_playbook(
-        eurusd_inst,
-        market_data=exhausted_data,
-        reference_time=now,
-    )
+    # Case C: Default end-of-day EURUSD data (91.2% ADR exhausted near lows) -> PLAYED OUT
+    pb_played_out = levels_engine.build_instrument_playbook(eurusd_inst, reference_time=now)
     assert pb_played_out.setup_status == "PLAYED OUT"
     assert "PLAYED OUT" in pb_played_out.playbook
 
@@ -147,13 +156,13 @@ def main():
         assert "EAT" in html_out
         assert "JSON API" not in html_out
         assert "ADR:" in html_out
-        assert "DAILY" in html_out and "MONTH" in html_out
+        assert "DAILY" in html_out and "WEEK" in html_out and "MONTH" in html_out
     finally:
         if Path(test_dir).exists():
             shutil.rmtree(test_dir)
 
     print("Upcoming EAT news countdown: PASS")
-    print("Equal Highs / Equal Lows detector: PASS")
+    print("Unswept Equal Highs / Equal Lows detector: PASS")
     print("Live sweep detection (SWEPT & ACTIVE): PASS")
     print("ADR exhaustion gate (PLAYED OUT): PASS")
     print("Clean header (JSON API button removed): PASS")
