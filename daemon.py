@@ -173,7 +173,7 @@ def run_poll_cycle(
         seen_ids.add(session_marker)
         session_briefing_sent = True
         if send_alerts:
-        maybe_send_killzone_telegram_briefing(snapshot, playbooks, now, state_dir=state_dir)
+            maybe_send_killzone_telegram_briefing(snapshot, playbooks, now, state_dir=state_dir)
             alert_engine.send_telegram(briefing_text)
 
     if changes and send_alerts:

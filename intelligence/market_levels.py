@@ -1,3 +1,4 @@
+from __future__ import annotations
 ﻿from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -1214,7 +1215,7 @@ class MarketLevelsEngine:
 
     def build_all(
         self,
-        snapshot: NIFDASynthesisSnapshot,
+        snapshot: Any,
         reference_time: datetime | None = None,
         upcoming_events: list[Any] | None = None,
     ) -> dict[str, InstrumentPlaybook]:
