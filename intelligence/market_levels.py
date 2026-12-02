@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -743,7 +743,7 @@ class MarketLevelsEngine:
 
             today_high = max(max(b[1] for b in eat_today_bars), current)
             today_low = min(min(b[2] for b in eat_today_bars), current)
-            sess_extremes = extract_eat_session_extremes(m5_bars, now_eat.date())
+            sess_extremes = extract_eat_session_extremes(m5_bars, now_eat.date(), now_eat.hour * 60 + now_eat.minute)
 
             tol = EQ_TOLERANCE_MAP.get(symbol, 0.0005)
             eqh, eql = detect_equal_levels(
@@ -875,7 +875,7 @@ class MarketLevelsEngine:
                     today_high = max(max(b[1] for b in eat_today_bars), current)
                     today_low = min(min(b[2] for b in eat_today_bars), current)
 
-                    sess_extremes = extract_eat_session_extremes(intraday_bars, now_eat.date())
+                    sess_extremes = extract_eat_session_extremes(intraday_bars, now_eat.date(), now_eat.hour * 60 + now_eat.minute)
 
                     h1_source = hourly_bars if hourly_bars else intraday_bars
                     recent_h = [b[1] for b in h1_source[-48:]]
@@ -1087,7 +1087,7 @@ class MarketLevelsEngine:
                 setup_status = "PLAYED OUT"
                 playbook = (
                     f"PLAYED OUT ({adr_used_pct:.0f}% ADR USED): Daily expansion already exhausted near lows. "
-                    f"Do NOT chase shorts—wait for next session reset or deep pullback into {poi_label}."
+                    f"Do NOT chase shortsâ€”wait for next session reset or deep pullback into {poi_label}."
                 )
             elif swept_bearish_pool:
                 setup_status = "SWEPT & ACTIVE"
@@ -1122,7 +1122,7 @@ class MarketLevelsEngine:
                 setup_status = "PLAYED OUT"
                 playbook = (
                     f"PLAYED OUT ({adr_used_pct:.0f}% ADR USED): Daily expansion already exhausted near highs. "
-                    f"Do NOT chase longs—wait for next session reset or deep pullback into {poi_label}."
+                    f"Do NOT chase longsâ€”wait for next session reset or deep pullback into {poi_label}."
                 )
             elif swept_bullish_pool:
                 setup_status = "SWEPT & ACTIVE"
