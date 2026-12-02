@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+﻿from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,7 @@ def format_killzone_telegram_message(
     lines = [
         f"NIFDA AI // {window_label}",
         f"Time: {eat_str}",
-        f"Strongest: {snapshot.strongest_currency} | Weakest: {snapshot.weakest_currency}",
+        f"Strongest: {getattr(snapshot, 'strongest_currency', None) or getattr(snapshot, 'strongest', 'N/A')} | Weakest: {getattr(snapshot, 'weakest_currency', None) or getattr(snapshot, 'weakest', 'N/A')}",
         "",
     ]
 

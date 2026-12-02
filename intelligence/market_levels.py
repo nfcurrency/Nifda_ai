@@ -302,6 +302,7 @@ def detect_active_eat_killzone(utc_time: datetime) -> tuple[bool, str]:
 def extract_eat_session_extremes(
     bars: list[tuple[datetime, float, float, float]],
     target_eat_date: Any,
+    current_eat_mins: int | None = None,
 ) -> dict[str, float | None]:
     """
     Compute exact session Highs and Lows on `target_eat_date` using exact
@@ -337,6 +338,8 @@ def extract_eat_session_extremes(
 
     for key, (hi_field, lo_field) in field_map.items():
         start_m, end_m, _ = SESSION_WINDOWS_EAT[key]
+        if current_eat_mins is not None and current_eat_mins < end_m:
+            continue
         sess_bars = [
             b
             for b in day_bars
@@ -996,11 +999,28 @@ class MarketLevelsEngine:
             ("ASIA HIGH", asian_high),
             ("EQH", eqh),
         ]
+        session_end_map = {
+            "ASIA HIGH": SESSION_WINDOWS_EAT["ASIA"][1],
+            "ASIA LOW": SESSION_WINDOWS_EAT["ASIA"][1],
+            "FF HIGH": SESSION_WINDOWS_EAT["FRANKFURT"][1],
+            "FF LOW": SESSION_WINDOWS_EAT["FRANKFURT"][1],
+            "LDN HIGH": SESSION_WINDOWS_EAT["LONDON"][1],
+            "LDN LOW": SESSION_WINDOWS_EAT["LONDON"][1],
+            "NY HIGH": SESSION_WINDOWS_EAT["NEW_YORK"][1],
+            "NY LOW": SESSION_WINDOWS_EAT["NEW_YORK"][1],
+        }
+
         for label, lvl in bearish_pools:
             if lvl is None:
                 continue
             if intraday_bars:
-                swept = is_wick_rejection_sweep(intraday_bars, lvl, "BEARISH", current)
+                min_m = session_end_map.get(label)
+                check_bars = (
+                    [b for b in intraday_bars if (b[0].astimezone(EAT).hour * 60 + b[0].astimezone(EAT).minute) >= min_m]
+                    if min_m is not None
+                    else intraday_bars
+                )
+                swept = is_wick_rejection_sweep(check_bars, lvl, "BEARISH", current)
             else:
                 swept = today_high > lvl and current < lvl
             if swept:
@@ -1021,7 +1041,13 @@ class MarketLevelsEngine:
             if lvl is None:
                 continue
             if intraday_bars:
-                swept = is_wick_rejection_sweep(intraday_bars, lvl, "BULLISH", current)
+                min_m = session_end_map.get(label)
+                check_bars = (
+                    [b for b in intraday_bars if (b[0].astimezone(EAT).hour * 60 + b[0].astimezone(EAT).minute) >= min_m]
+                    if min_m is not None
+                    else intraday_bars
+                )
+                swept = is_wick_rejection_sweep(check_bars, lvl, "BULLISH", current)
             else:
                 swept = today_low < lvl and current > lvl
             if swept:
@@ -1247,3 +1273,4 @@ class MarketLevelsStore:
         if not isinstance(raw, dict):
             return {}
         return {sym: InstrumentPlaybook.from_dict(val) for sym, val in raw.items()}
+
